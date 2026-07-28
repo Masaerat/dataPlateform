@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.dataplatform.mapper.DingtalkExportDocumentMapper">
+    <resultMap id="DocumentResultMap" type="com.example.dataplatform.entity.DingtalkExportDocument">
+        <id column="id" property="id"/>
+        <result column="job_id" property="jobId"/>
+        <result column="dentry_uuid" property="dentryUuid"/>
+        <result column="doc_name" property="docName"/>
+        <result column="source_path_json" property="sourcePathJson"/>
+        <result column="local_path" property="localPath"/>
+        <result column="status" property="status" javaType="com.example.dataplatform.enums.DingtalkExportDocumentStatus"/>
+        <result column="retry_count" property="retryCount"/>
+        <result column="max_retry_count" property="maxRetryCount"/>
+        <result column="dingtalk_task_id" property="dingtalkTaskId"/>
+        <result column="error_code" property="errorCode"/>
+        <result column="error_message" property="errorMessage"/>
+        <result column="started_at" property="startedAt"/>
+        <result column="finished_at" property="finishedAt"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <insert id="batchInsert">
+        INSERT INTO dingtalk_export_document (
+            job_id, dentry_uuid, doc_name, source_path_json, local_path, status,
+            retry_count, max_retry_count, dingtalk_task_id, error_code, error_message,
+            started_at, finished_at, created_at, updated_at
+        ) VALUES
+        <foreach collection="documents" item="document" separator=",">
+            (
+                #{document.jobId}, #{document.dentryUuid}, #{document.docName},
+                #{document.sourcePathJson}, #{document.localPath}, #{document.status},
+                #{document.retryCount}, #{document.maxRetryCount}, #{document.dingtalkTaskId},
+                #{document.errorCode}, #{document.errorMessage}, #{document.startedAt},
+                #{document.finishedAt}, #{document.createdAt}, #{document.updatedAt}
+            )
+        </foreach>
+    </insert>
+
+    <select id="findByJobId" resultMap="DocumentResultMap">
+        SELECT *
+        FROM dingtalk_export_document
+        WHERE job_id = #{jobId}
+        ORDER BY id
+    </select>
+
+    <select id="findByJobIdAndStatus" resultMap="DocumentResultMap">
+        SELECT *
+        FROM dingtalk_export_document
+        WHERE job_id = #{jobId}
+          AND status = #{status}
+        ORDER BY id
+    </select>
+
+    <update id="updateProgress" parameterType="com.example.dataplatform.entity.DingtalkExportDocument">
+        UPDATE dingtalk_export_document
+        SET local_path = #{localPath},
+            status = #{status},
+            retry_count = #{retryCount},
+            max_retry_count = #{maxRetryCount},
+            dingtalk_task_id = #{dingtalkTaskId},
+            error_code = #{errorCode},
+            error_message = #{errorMessage},
+            started_at = #{startedAt},
+            finished_at = #{finishedAt},
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+</mapper>

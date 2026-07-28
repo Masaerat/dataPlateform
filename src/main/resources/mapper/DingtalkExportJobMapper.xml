@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.dataplatform.mapper.DingtalkExportJobMapper">
+    <resultMap id="JobResultMap" type="com.example.dataplatform.entity.DingtalkExportJob">
+        <id column="id" property="id"/>
+        <result column="job_id" property="jobId"/>
+        <result column="operator_id" property="operatorId"/>
+        <result column="wiki_path" property="wikiPath"/>
+        <result column="workspace_name" property="workspaceName"/>
+        <result column="folder_path_json" property="folderPathJson"/>
+        <result column="include_subfolders" property="includeSubfolders"/>
+        <result column="output_directory" property="outputDirectory"/>
+        <result column="status" property="status" javaType="com.example.dataplatform.enums.DingtalkExportJobStatus"/>
+        <result column="total_docs" property="totalDocs"/>
+        <result column="exported_docs" property="exportedDocs"/>
+        <result column="failed_docs" property="failedDocs"/>
+        <result column="pending_docs" property="pendingDocs"/>
+        <result column="running_docs" property="runningDocs"/>
+        <result column="message" property="message"/>
+        <result column="started_at" property="startedAt"/>
+        <result column="finished_at" property="finishedAt"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <insert id="insert" parameterType="com.example.dataplatform.entity.DingtalkExportJob">
+        INSERT INTO dingtalk_export_job (
+            job_id, operator_id, wiki_path, workspace_name, folder_path_json,
+            include_subfolders, output_directory, status, total_docs, exported_docs,
+            failed_docs, pending_docs, running_docs, message, started_at, finished_at,
+            created_at, updated_at
+        ) VALUES (
+            #{jobId}, #{operatorId}, #{wikiPath}, #{workspaceName}, #{folderPathJson},
+            #{includeSubfolders}, #{outputDirectory}, #{status}, #{totalDocs}, #{exportedDocs},
+            #{failedDocs}, #{pendingDocs}, #{runningDocs}, #{message}, #{startedAt}, #{finishedAt},
+            #{createdAt}, #{updatedAt}
+        )
+    </insert>
+
+    <select id="findByJobId" resultMap="JobResultMap">
+        SELECT *
+        FROM dingtalk_export_job
+        WHERE job_id = #{jobId}
+    </select>
+
+    <update id="updateStatusAndCounts" parameterType="com.example.dataplatform.entity.DingtalkExportJob">
+        UPDATE dingtalk_export_job
+        SET status = #{status},
+            total_docs = #{totalDocs},
+            exported_docs = #{exportedDocs},
+            failed_docs = #{failedDocs},
+            pending_docs = #{pendingDocs},
+            running_docs = #{runningDocs},
+            message = #{message},
+            started_at = #{startedAt},
+            finished_at = #{finishedAt},
+            updated_at = #{updatedAt}
+        WHERE job_id = #{jobId}
+    </update>
+</mapper>

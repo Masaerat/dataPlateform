@@ -4,6 +4,7 @@ import com.example.dataplatform.service.dingtalk.DingtalkClient;
 import com.example.dataplatform.service.dingtalk.model.DingtalkNode;
 import com.example.dataplatform.service.dingtalk.model.DingtalkNodePage;
 import com.example.dataplatform.service.dingtalk.model.DingtalkWorkspace;
+import com.example.dataplatform.service.export.impl.DefaultDingtalkDocumentCollector;
 import com.example.dataplatform.service.export.model.CollectedDingtalkDocument;
 import com.example.dataplatform.service.export.model.ResolvedWikiFolder;
 import org.junit.jupiter.api.Test;
@@ -15,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DingtalkDocumentCollectorTests {
     @Test
     void recursivelyCollectsDocumentsWhenEnabled() {
-        DingtalkDocumentCollector collector = new DingtalkDocumentCollector(new FakeDingtalkClient());
+        DingtalkDocumentCollector collector = new DefaultDingtalkDocumentCollector(new FakeDingtalkClient());
 
         List<CollectedDingtalkDocument> documents = collector.collect(
                 "operator-1",

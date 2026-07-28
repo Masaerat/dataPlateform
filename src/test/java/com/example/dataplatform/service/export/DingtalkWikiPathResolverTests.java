@@ -6,6 +6,7 @@ import com.example.dataplatform.service.dingtalk.DingtalkClient;
 import com.example.dataplatform.service.dingtalk.model.DingtalkNode;
 import com.example.dataplatform.service.dingtalk.model.DingtalkNodePage;
 import com.example.dataplatform.service.dingtalk.model.DingtalkWorkspace;
+import com.example.dataplatform.service.export.impl.DefaultDingtalkWikiPathResolver;
 import com.example.dataplatform.service.export.model.ParsedWikiPath;
 import com.example.dataplatform.service.export.model.ResolvedWikiFolder;
 import org.junit.jupiter.api.Test;
@@ -19,7 +20,7 @@ class DingtalkWikiPathResolverTests {
     @Test
     void resolvesFolderByWorkspaceAndPathSegments() {
         DingtalkClient client = new FakeDingtalkClient();
-        DingtalkWikiPathResolver resolver = new DingtalkWikiPathResolver(client);
+        DingtalkWikiPathResolver resolver = new DefaultDingtalkWikiPathResolver(client);
 
         ResolvedWikiFolder folder = resolver.resolve(
                 "operator-1",
@@ -32,7 +33,7 @@ class DingtalkWikiPathResolverTests {
 
     @Test
     void missingWorkspaceThrowsBusinessException() {
-        DingtalkWikiPathResolver resolver = new DingtalkWikiPathResolver(new FakeDingtalkClient());
+        DingtalkWikiPathResolver resolver = new DefaultDingtalkWikiPathResolver(new FakeDingtalkClient());
 
         assertThatThrownBy(() -> resolver.resolve("operator-1", new ParsedWikiPath("不存在", List.of())))
                 .isInstanceOf(BusinessException.class)

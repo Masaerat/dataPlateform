@@ -8,6 +8,8 @@ import com.example.dataplatform.service.dingtalk.model.DingtalkExportTaskResult;
 import com.example.dataplatform.service.dingtalk.model.DingtalkNode;
 import com.example.dataplatform.service.dingtalk.model.DingtalkNodePage;
 import com.example.dataplatform.service.dingtalk.model.DingtalkWorkspace;
+import com.example.dataplatform.service.export.impl.DefaultDingtalkDocumentExportWorker;
+import com.example.dataplatform.service.export.impl.DefaultLocalExportWriter;
 import com.example.dataplatform.service.export.model.MarkdownConversionResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,10 +35,10 @@ class DingtalkDocumentExportWorkerTests {
         document.setSourcePathJson("[\"版本资料\",\"文档A\"]");
         document.setStatus(DingtalkExportDocumentStatus.PENDING);
 
-        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+        DingtalkDocumentExportWorker worker = new DefaultDingtalkDocumentExportWorker(
                 new FakeDingtalkClient(),
                 (docxFile, documentOutputDirectory, docName, dentryUuid) -> new MarkdownConversionResult("# 文档A\n", 0, List.of()),
-                new LocalExportWriter(),
+                new DefaultLocalExportWriter(),
                 Duration.ofMillis(1),
                 Duration.ofMillis(50)
         );

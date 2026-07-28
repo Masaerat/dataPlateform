@@ -1,5 +1,6 @@
 package com.example.dataplatform.service.export;
 
+import com.example.dataplatform.service.export.impl.DefaultLocalExportWriter;
 import com.example.dataplatform.service.export.model.MarkdownConversionResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -16,7 +17,7 @@ class LocalExportWriterTests {
 
     @Test
     void writesReadmeAndManifestUnderSanitizedPath() throws Exception {
-        LocalExportWriter writer = new LocalExportWriter();
+        LocalExportWriter writer = new DefaultLocalExportWriter();
         Path documentDirectory = writer.resolveDocumentDirectory(tempDir, List.of("版本资料", "验收:报告"));
         MarkdownConversionResult result = new MarkdownConversionResult("# 验收报告\n", 0, List.of());
 

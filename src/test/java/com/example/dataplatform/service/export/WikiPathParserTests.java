@@ -2,6 +2,7 @@ package com.example.dataplatform.service.export;
 
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.service.export.impl.DefaultWikiPathParser;
 import com.example.dataplatform.service.export.model.ParsedWikiPath;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class WikiPathParserTests {
-    private final WikiPathParser parser = new WikiPathParser();
+    private final WikiPathParser parser = new DefaultWikiPathParser();
 
     @Test
     void parsesWorkspaceAndFolderPath() {
