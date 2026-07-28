@@ -26,21 +26,26 @@ pom.xml
 docker-compose.yml
 .gitignore
 src/main/java/com/example/dataplatform/DataPlatformApplication.java
-src/main/java/com/example/dataplatform/common/api/ApiError.java
-src/main/java/com/example/dataplatform/common/api/GlobalExceptionHandler.java
+src/main/java/com/example/dataplatform/common/result/ApiError.java
+src/main/java/com/example/dataplatform/common/exception/GlobalExceptionHandler.java
 src/main/java/com/example/dataplatform/common/exception/BusinessException.java
 src/main/java/com/example/dataplatform/common/exception/ErrorCode.java
 src/main/java/com/example/dataplatform/config/WikiStorageProperties.java
-src/main/java/com/example/dataplatform/wiki/domain/TagSource.java
-src/main/java/com/example/dataplatform/wiki/domain/SyncJobStatus.java
-src/main/java/com/example/dataplatform/wiki/service/TagGenerator.java
-src/main/java/com/example/dataplatform/wiki/service/WikiDocumentService.java
-src/main/java/com/example/dataplatform/wiki/api/WikiDocumentController.java
-src/main/java/com/example/dataplatform/wiki/api/SyncController.java
+src/main/java/com/example/dataplatform/controller/WikiDocumentController.java
+src/main/java/com/example/dataplatform/controller/SyncController.java
+src/main/java/com/example/dataplatform/service/WikiDocumentService.java
+src/main/java/com/example/dataplatform/service/impl/WikiDocumentServiceImpl.java
+src/main/java/com/example/dataplatform/mapper/WikiDocumentMapper.java
+src/main/java/com/example/dataplatform/entity/WikiDocument.java
+src/main/java/com/example/dataplatform/dto/SyncDTO.java
+src/main/java/com/example/dataplatform/vo/DocumentVO.java
+src/main/java/com/example/dataplatform/enums/TagSource.java
+src/main/java/com/example/dataplatform/enums/SyncJobStatus.java
+src/main/java/com/example/dataplatform/util/TagGenerator.java
 src/main/resources/application.yml
+src/main/resources/mapper/WikiDocumentMapper.xml
 src/main/resources/db/migration/V1__create_wiki_tables.sql
-src/test/java/com/example/dataplatform/wiki/service/TagGeneratorTest.java
-src/test/java/com/example/dataplatform/wiki/service/WikiDocumentServiceTest.java
+src/test/java/com/example/dataplatform/util/TagGeneratorTest.java
 ```
 
 ## Task 1: Project Skeleton
@@ -119,10 +124,10 @@ git commit -m "feat: add wiki metadata schema"
 **Files:**
 - Create: `src/main/java/com/example/dataplatform/common/exception/ErrorCode.java`
 - Create: `src/main/java/com/example/dataplatform/common/exception/BusinessException.java`
-- Create: `src/main/java/com/example/dataplatform/common/api/ApiError.java`
-- Create: `src/main/java/com/example/dataplatform/common/api/GlobalExceptionHandler.java`
-- Create: `src/main/java/com/example/dataplatform/wiki/domain/TagSource.java`
-- Create: `src/main/java/com/example/dataplatform/wiki/domain/SyncJobStatus.java`
+- Create: `src/main/java/com/example/dataplatform/common/result/ApiError.java`
+- Create: `src/main/java/com/example/dataplatform/common/exception/GlobalExceptionHandler.java`
+- Create: `src/main/java/com/example/dataplatform/enums/TagSource.java`
+- Create: `src/main/java/com/example/dataplatform/enums/SyncJobStatus.java`
 
 **Interfaces:**
 - Produces: `BusinessException(ErrorCode errorCode, String message)` and enums `TagSource`, `SyncJobStatus`.
@@ -157,15 +162,15 @@ Expected: project compiles and tests pass.
 - [ ] **Step 4: Commit**
 
 ```powershell
-git add src/main/java/com/example/dataplatform/common src/main/java/com/example/dataplatform/wiki/domain
+git add src/main/java/com/example/dataplatform/common src/main/java/com/example/dataplatform/enums
 git commit -m "feat: add core domain and api errors"
 ```
 
 ## Task 4: Tag Generation
 
 **Files:**
-- Create: `src/main/java/com/example/dataplatform/wiki/service/TagGenerator.java`
-- Create: `src/test/java/com/example/dataplatform/wiki/service/TagGeneratorTest.java`
+- Create: `src/main/java/com/example/dataplatform/util/TagGenerator.java`
+- Create: `src/test/java/com/example/dataplatform/util/TagGeneratorTest.java`
 
 **Interfaces:**
 - Produces: `List<String> generate(String workspaceName, List<String> folderPath)`.
@@ -191,16 +196,17 @@ Expected: tests pass.
 - [ ] **Step 4: Commit**
 
 ```powershell
-git add src/main/java/com/example/dataplatform/wiki/service/TagGenerator.java src/test/java/com/example/dataplatform/wiki/service/TagGeneratorTest.java
+git add src/main/java/com/example/dataplatform/util/TagGenerator.java src/test/java/com/example/dataplatform/util/TagGeneratorTest.java
 git commit -m "feat: generate wiki tags from dingtalk paths"
 ```
 
 ## Task 5: API Foundation
 
 **Files:**
-- Create: `src/main/java/com/example/dataplatform/wiki/api/WikiDocumentController.java`
-- Create: `src/main/java/com/example/dataplatform/wiki/api/SyncController.java`
-- Create: `src/main/java/com/example/dataplatform/wiki/service/WikiDocumentService.java`
+- Create: `src/main/java/com/example/dataplatform/controller/WikiDocumentController.java`
+- Create: `src/main/java/com/example/dataplatform/controller/SyncController.java`
+- Create: `src/main/java/com/example/dataplatform/service/WikiDocumentService.java`
+- Create: `src/main/java/com/example/dataplatform/service/impl/WikiDocumentServiceImpl.java`
 
 **Interfaces:**
 - Produces REST endpoints for sync trigger, job lookup, tag listing, document query, document detail, content lookup, and manual tag replacement.
@@ -226,7 +232,7 @@ Expected: project compiles and tests pass.
 - [ ] **Step 4: Commit**
 
 ```powershell
-git add src/main/java/com/example/dataplatform/wiki/api src/main/java/com/example/dataplatform/wiki/service
+git add src/main/java/com/example/dataplatform/controller src/main/java/com/example/dataplatform/service
 git commit -m "feat: add wiki api foundation"
 ```
 

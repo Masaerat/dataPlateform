@@ -1,4 +1,4 @@
-package com.example.dataplatform.wiki.domain;
+package com.example.dataplatform.enums;
 
 public enum SyncJobStatus {
     PENDING,

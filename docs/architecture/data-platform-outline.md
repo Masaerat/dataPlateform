@@ -30,7 +30,38 @@
 
 部署采用 Docker Compose 管理 MySQL 和服务。文档文件存储在服务器挂载目录，例如 `/data/wiki-docs`。
 
-## 4. 模块边界
+## 4. 工程结构
+
+项目采用前后端分离结构：
+
+```text
+data-platform-server   Spring Boot 后端服务
+data-platform-admin    Vue 后台管理前端
+```
+
+后端采用标准 SpringMVC 三层结构：
+
+```text
+controller -> service -> service.impl -> mapper -> MySQL
+```
+
+后端主要包：
+
+```text
+controller    HTTP 接口层
+service       业务接口层
+service.impl  业务实现层
+mapper        MyBatis 数据访问层
+entity        数据库实体
+dto           请求对象
+vo            返回对象
+enums         枚举
+util          工具类
+common        通用结果和异常
+config        框架配置
+```
+
+## 5. 模块边界
 
 ### DingTalk Connector
 
@@ -56,7 +87,7 @@
 
 负责对外提供标签列表、文档查询、文档详情、文档内容和人工标签维护接口。
 
-## 5. 标签策略
+## 6. 标签策略
 
 标签分为自动标签和人工标签。
 
@@ -73,7 +104,7 @@ MANUAL  人工补充或修改
 
 查询时默认不区分标签来源，命中任意标签即可返回文档。
 
-## 6. 核心接口
+## 7. 核心接口
 
 ```http
 POST /api/sync/dingtalk/wiki/run
@@ -86,7 +117,7 @@ GET  /api/wiki/docs/{docId}/content
 PUT  /api/wiki/docs/{docId}/tags
 ```
 
-## 7. 数据库表
+## 8. 数据库表
 
 ```text
 wiki_document        文档主表
@@ -97,7 +128,7 @@ wiki_sync_job        同步任务
 wiki_sync_log        同步日志和失败原因
 ```
 
-## 8. 一期不做
+## 9. 一期不做
 
 一期不做 RAG、向量库、全文搜索、复杂权限系统、正式后台页面、对象存储和微服务拆分。
 
@@ -110,7 +141,7 @@ RAG -> 基于 wiki_document 和标签元数据增加向量索引
 权限系统 -> 增加接口调用方、文档空间和标签权限控制
 ```
 
-## 9. 项目护栏
+## 10. 项目护栏
 
 任何新增功能都必须服务于以下目标之一：
 

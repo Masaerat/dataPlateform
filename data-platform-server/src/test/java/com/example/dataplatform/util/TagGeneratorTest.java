@@ -1,4 +1,4 @@
-package com.example.dataplatform.wiki.service;
+package com.example.dataplatform.util;
 
 import org.junit.jupiter.api.Test;
 

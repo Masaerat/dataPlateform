@@ -1,8 +1,8 @@
-package com.example.dataplatform.wiki.api;
+package com.example.dataplatform.controller;
 
-import com.example.dataplatform.wiki.api.dto.SyncJobResponse;
-import com.example.dataplatform.wiki.api.dto.SyncRequest;
-import com.example.dataplatform.wiki.service.WikiDocumentService;
+import com.example.dataplatform.dto.SyncDTO;
+import com.example.dataplatform.service.WikiDocumentService;
+import com.example.dataplatform.vo.SyncJobVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/sync")
-@Tag(name = "同步任务", description = "钉钉知识库同步任务接口")
+@Tag(name = "Sync Jobs", description = "DingTalk wiki sync job APIs")
 public class SyncController {
     private final WikiDocumentService wikiDocumentService;
 
@@ -24,14 +24,14 @@ public class SyncController {
     }
 
     @PostMapping("/dingtalk/wiki/run")
-    @Operation(summary = "手动触发钉钉知识库同步", description = "创建一个同步任务，后续可通过任务 ID 查询状态。")
-    public SyncJobResponse runDingTalkWikiSync(@Valid @RequestBody SyncRequest request) {
+    @Operation(summary = "Run DingTalk wiki sync")
+    public SyncJobVO runDingTalkWikiSync(@Valid @RequestBody SyncDTO request) {
         return wikiDocumentService.triggerDingTalkSync(request);
     }
 
     @GetMapping("/jobs/{jobId}")
-    @Operation(summary = "查询同步任务状态")
-    public SyncJobResponse getSyncJob(@PathVariable String jobId) {
+    @Operation(summary = "Get sync job status")
+    public SyncJobVO getSyncJob(@PathVariable String jobId) {
         return wikiDocumentService.getSyncJob(jobId);
     }
 }

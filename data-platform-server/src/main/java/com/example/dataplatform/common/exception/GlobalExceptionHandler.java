@@ -1,7 +1,6 @@
-package com.example.dataplatform.common.api;
+package com.example.dataplatform.common.exception;
 
-import com.example.dataplatform.common.exception.BusinessException;
-import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.common.result.ApiError;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;

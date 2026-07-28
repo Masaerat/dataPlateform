@@ -1,4 +1,4 @@
-package com.example.dataplatform.common.api;
+package com.example.dataplatform.common.result;
 
 public record ApiError(ErrorBody error) {
     public static ApiError of(String code, String message) {
