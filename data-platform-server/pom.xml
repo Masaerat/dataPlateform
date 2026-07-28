@@ -12,7 +12,7 @@
 	<artifactId>data-platform-server</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name>data-platform-server</name>
-	<description>DingTalk wiki document sync and tag query service</description>
+	<description>Data platform backend framework</description>
 	<url/>
 	<licenses>
 		<license/>

@@ -1,8 +1,8 @@
 # Data Platform
 
-面向钉钉知识库的文档同步与标签检索服务。
+数据中台项目框架。
 
-一期目标是将钉钉文档定时同步到服务器本地，转换为 Markdown + assets，写入 MySQL 元数据索引，并通过标签查询接口返回相关文档。
+当前阶段只搭建前后端分离和 SpringMVC 三层开发框架，不预置具体业务模块。
 
 ## Project Structure
 
@@ -37,6 +37,8 @@ com.example.dataplatform
   common/            通用结果、异常
   config/            框架配置
 ```
+
+当前后端只保留框架基础类，业务模块后续按模块新增。
 
 ## Local Development
 
@@ -82,4 +84,4 @@ http://localhost:8080/v3/api-docs
 
 ## Documents
 
-- 项目统一大纲：`docs/project-outline.md`
+- 项目框架大纲：`docs/project-outline.md`

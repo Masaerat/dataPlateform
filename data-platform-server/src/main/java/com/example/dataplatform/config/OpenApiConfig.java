@@ -15,7 +15,7 @@ public class OpenApiConfig {
         return new OpenAPI()
                 .info(new Info()
                         .title("Data Platform API")
-                        .description("钉钉知识库文档同步与标签检索服务接口")
+                        .description("Data Platform backend API")
                         .version("0.1.0")
                         .contact(new Contact().name("Data Platform Team"))
                         .license(new License().name("Internal")))

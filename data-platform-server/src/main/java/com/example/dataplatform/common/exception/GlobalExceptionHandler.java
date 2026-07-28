@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiError> handleBusinessException(BusinessException exception) {
-        HttpStatus status = exception.getErrorCode() == ErrorCode.DOCUMENT_NOT_FOUND
+        HttpStatus status = exception.getErrorCode() == ErrorCode.NOT_FOUND
                 ? HttpStatus.NOT_FOUND
                 : HttpStatus.BAD_REQUEST;
         return ResponseEntity.status(status)
@@ -24,7 +24,7 @@ public class GlobalExceptionHandler {
                 .findFirst()
                 .map(error -> error.getField() + " " + error.getDefaultMessage())
                 .orElse("Request validation failed");
-        return ResponseEntity.badRequest().body(ApiError.of(ErrorCode.TAG_VALIDATION_FAILED.name(), message));
+        return ResponseEntity.badRequest().body(ApiError.of(ErrorCode.PARAM_ERROR.name(), message));
     }
 
     @ExceptionHandler(Exception.class)

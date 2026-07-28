@@ -1,14 +1,23 @@
-# 数据中台项目统一大纲
+# 数据中台项目框架大纲
 
-## 1. 项目定位
+## 1. 当前阶段
 
-本项目是一个面向钉钉知识库的数据中台服务。第一期聚焦文档同步、文档本地化存储、标签分类和标签查询接口。
+当前阶段只搭建项目框架，不定义具体业务模块、实体、接口和数据库表。
 
-服务部署在服务器上，定时或手动同步钉钉知识库文档到本地，将文档转换为 Markdown + assets，写入 MySQL 元数据索引，并通过接口按标签返回相关文档。
+后续按模块开发时，再分别补充：
 
-第一期不做 RAG、向量库、全文搜索、复杂权限系统和完整后台页面。后续后台管理和 RAG 基于当前元数据结构继续扩展。
+```text
+Controller
+Service
+Mapper
+Entity
+DTO
+VO
+数据库迁移脚本
+前端页面
+```
 
-## 2. 总体架构
+## 2. 项目结构
 
 项目采用前后端分离结构：
 
@@ -19,7 +28,10 @@ dataPlateform/
   docs/                    项目统一大纲
   scripts/                 本地初始化脚本
   docker-compose.yml       后续部署参考
+  README.md                项目入口说明
 ```
+
+## 3. 后端框架结构
 
 后端采用标准 SpringMVC 三层结构：
 
@@ -27,14 +39,14 @@ dataPlateform/
 Controller -> Service -> Mapper -> MySQL
 ```
 
-后端包结构：
+后续业务代码按以下包组织：
 
 ```text
 com.example.dataplatform
   controller/        HTTP 接口层
-  service/           业务接口层
-  service/impl/      业务实现层
-  mapper/            MyBatis 数据访问层
+  service/           Service 接口
+  service/impl/      Service 实现
+  mapper/            MyBatis Mapper
   entity/            数据库实体
   dto/               请求对象
   vo/                返回对象
@@ -44,25 +56,9 @@ com.example.dataplatform
   config/            框架配置
 ```
 
-## 3. 核心链路
+当前只保留框架基础类，不预置业务类。
 
-```text
-钉钉知识库
- -> 定时同步或手动触发同步
- -> 获取知识库目录树和文档节点
- -> 导出 DOCX
- -> 下载到服务器
- -> 转换为 Markdown + assets
- -> 保存到服务器本地文件目录
- -> 写入 MySQL 文档索引
- -> 根据钉钉目录自动生成标签
- -> 保留人工维护标签
- -> 对外接口按标签返回文档
-```
-
-## 4. 技术栈
-
-后端：
+## 4. 后端技术栈
 
 ```text
 JDK: 21
@@ -76,7 +72,9 @@ Knife4j: 4.5.0
 Lombok
 ```
 
-前端后台：
+## 5. 前端技术栈
+
+后台管理前端后续采用：
 
 ```text
 Vue 3
@@ -88,141 +86,59 @@ Vue Router
 Axios
 ```
 
-部署：
+当前只保留 `data-platform-admin` 占位目录，暂不初始化具体页面。
+
+## 6. 已保留的后端基础能力
 
 ```text
-服务器本地文件存储
-MySQL 元数据索引
-docker-compose.yml 作为后续部署参考
+Spring Boot 启动类
+application.yml / application-local.yml
+Knife4j OpenAPI 配置
+MyBatis Mapper 扫描配置
+通用业务异常 BusinessException
+通用错误码 ErrorCode
+统一异常处理 GlobalExceptionHandler
+统一错误响应 ApiError
+MySQL 本地初始化脚本
+Flyway 迁移目录占位
 ```
 
-## 5. 后端模块
+## 7. 本地开发
 
-### DingTalk Connector
+本地开发使用本机 Apache Maven 和本机 MySQL，不依赖 Maven Wrapper。
 
-负责钉钉鉴权、知识库列表、目录节点查询、DOCX 导出任务提交、任务轮询和文件下载。
-
-### Sync Engine
-
-负责任务编排，包括手动触发、定时触发、任务状态、失败记录、并发限制和部分成功处理。
-
-### Document Converter
-
-负责将 DOCX 转换为 Markdown + assets。图片必须落到文档目录下的 `assets/`，Markdown 中不得引用钉钉临时资源地址。
-
-### Document Store
-
-负责服务器本地文件落盘。每个文档独立目录，保存原始 DOCX、README.md、assets 和 manifest 信息。
-
-### Wiki Index
-
-负责 MySQL 中的文档、文件、标签、同步任务和日志数据。查询接口只读数据库索引，不直接扫描本地文件目录。
-
-### Wiki API
-
-负责对外提供标签列表、文档查询、文档详情、文档内容和人工标签维护接口。
-
-## 6. 标签策略
-
-标签分为自动标签和人工标签：
-
-```text
-AUTO    系统根据钉钉目录自动生成
-MANUAL  人工补充或修改
-```
-
-自动标签来源于钉钉知识库目录路径。同步时刷新自动标签。
-
-人工标签通过接口维护。同步时不得删除或覆盖人工标签。
-
-查询时默认不区分标签来源，命中任意标签即可返回文档。
-
-## 7. 核心接口
-
-```http
-POST /api/sync/dingtalk/wiki/run
-GET  /api/sync/jobs/{jobId}
-
-GET  /api/wiki/tags
-GET  /api/wiki/docs?tags=AI应用,项目管理
-GET  /api/wiki/docs/{docId}
-GET  /api/wiki/docs/{docId}/content
-PUT  /api/wiki/docs/{docId}/tags
-```
-
-接口文档使用 Knife4j：
-
-```text
-http://localhost:8080/doc.html
-```
-
-## 8. 数据库表
-
-```text
-wiki_document        文档主表
-wiki_document_file   文档本地文件信息
-wiki_tag             标签字典
-wiki_document_tag    文档标签关系
-wiki_sync_job        同步任务
-wiki_sync_log        同步日志和失败原因
-```
-
-## 9. 本地开发
-
-本地开发不依赖 Docker。先安装并启动本机 MySQL 8，然后执行：
+初始化数据库：
 
 ```powershell
 mysql -uroot -p < scripts/database/init-local-mysql.sql
+```
+
+启动后端：
+
+```powershell
 cd data-platform-server
 mvn spring-boot:run
 ```
 
-测试：
+运行测试：
 
 ```powershell
 cd data-platform-server
 mvn test
 ```
 
-默认本地配置：
+Knife4j 地址：
 
 ```text
-DB_URL=jdbc:mysql://localhost:3306/data_platform
-DB_USERNAME=root
-DB_PASSWORD=root
-SPRING_PROFILES_ACTIVE=local
+http://localhost:8080/doc.html
 ```
 
-## 10. 项目边界
-
-第一期只做：
+## 8. 开发约束
 
 ```text
-钉钉文档同步
-本地 Markdown + assets 文件存储
-MySQL 文档元数据索引
-自动标签和人工标签
-按标签查询文档接口
-Knife4j 接口文档
-```
-
-第一期不做：
-
-```text
-RAG
-向量库
-全文搜索
-复杂权限系统
-正式后台页面
-对象存储
-微服务拆分
-```
-
-后续扩展：
-
-```text
-后台管理 -> 基于现有 Wiki API 增加 Vue 管理端
-RAG -> 基于 Markdown 内容和标签元数据增加向量索引
-对象存储 -> 将 Document Store 替换为 MinIO/OSS
-权限系统 -> 增加接口调用方、文档空间和标签权限控制
+不提前定义业务实体
+不提前定义业务 Controller
+不提前定义业务数据库表
+不提前写具体业务 Service
+按模块开发时再补充对应三层代码
 ```
