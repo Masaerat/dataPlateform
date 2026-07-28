@@ -10,6 +10,7 @@ import com.example.dataplatform.service.dingtalk.model.DingtalkExportTaskResult;
 import com.example.dataplatform.service.export.DingtalkDocumentExportWorker;
 import com.example.dataplatform.service.export.DocxToMarkdownConverter;
 import com.example.dataplatform.service.export.LocalExportWriter;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
@@ -27,6 +28,7 @@ public class DefaultDingtalkDocumentExportWorker implements DingtalkDocumentExpo
     private final Duration pollInterval;
     private final Duration pollTimeout;
 
+    @Autowired
     public DefaultDingtalkDocumentExportWorker(DingtalkClient dingtalkClient,
                                                DocxToMarkdownConverter converter,
                                                LocalExportWriter writer,
