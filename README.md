@@ -8,9 +8,10 @@
 
 ```text
 dataPlateform/
-  docs/                    项目级文档、设计和计划
+  docs/                    项目级文档、设计、计划和本地开发说明
   data-platform-server/    Spring Boot 后端服务
-  deploy/                  部署配置
+  deploy/                  后续服务器部署配置
+  scripts/                 本地初始化脚本
 ```
 
 后续后台管理前端建议放在：
@@ -19,18 +20,46 @@ dataPlateform/
 data-platform-admin/
 ```
 
-## Backend
+## Local Development
+
+本地开发不依赖 Docker。先安装并启动本机 MySQL 8，然后执行：
+
+```powershell
+mysql -uroot -p < scripts/database/init-local-mysql.sql
+cd data-platform-server
+.\mvnw.cmd spring-boot:run
+```
+
+默认本地连接信息：
+
+```text
+DB_URL=jdbc:mysql://localhost:3306/data_platform
+DB_USERNAME=root
+DB_PASSWORD=root
+SPRING_PROFILES_ACTIVE=local
+```
+
+如需修改，使用环境变量覆盖即可。
+
+## Test
 
 ```powershell
 cd data-platform-server
 .\mvnw.cmd test
-.\mvnw.cmd spring-boot:run
 ```
 
-## Local MySQL
+## API Docs
 
-```powershell
-docker compose -f deploy/docker-compose.yml up -d
+启动后访问 Knife4j：
+
+```text
+http://localhost:8080/doc.html
+```
+
+OpenAPI JSON：
+
+```text
+http://localhost:8080/v3/api-docs
 ```
 
 ## Documents
@@ -39,3 +68,4 @@ docker compose -f deploy/docker-compose.yml up -d
 - 钉钉导出方案：`docs/architecture/dingtalk-markdown-export-plan.md`
 - 一期设计：`docs/specs/2026-07-28-data-platform-wiki-sync-design.md`
 - 实现计划：`docs/plans/2026-07-28-data-platform-wiki-sync.md`
+- 本地开发：`docs/setup/local-development.md`

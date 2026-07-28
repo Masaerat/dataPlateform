@@ -3,10 +3,14 @@ package com.example.dataplatform.wiki.service;
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
 import com.example.dataplatform.wiki.domain.SyncJobStatus;
-import jakarta.validation.constraints.NotBlank;
+import com.example.dataplatform.wiki.api.dto.DocumentResponse;
+import com.example.dataplatform.wiki.api.dto.DocumentSearchResponse;
+import com.example.dataplatform.wiki.api.dto.ReplaceManualTagsRequest;
+import com.example.dataplatform.wiki.api.dto.SyncJobResponse;
+import com.example.dataplatform.wiki.api.dto.SyncRequest;
+import com.example.dataplatform.wiki.api.dto.TagResponse;
 import org.springframework.stereotype.Service;
 
-import java.time.OffsetDateTime;
 import java.util.List;
 
 @Service
@@ -37,42 +41,5 @@ public class WikiDocumentService {
 
     public DocumentResponse replaceManualTags(Long docId, ReplaceManualTagsRequest request) {
         throw new BusinessException(ErrorCode.DOCUMENT_NOT_FOUND, "Document not found");
-    }
-
-    public record SyncRequest(
-            @NotBlank String operatorId,
-            @NotBlank String workspaceName,
-            List<String> folderPath,
-            Boolean includeSubfolders
-    ) {
-    }
-
-    public record SyncJobResponse(
-            String jobId,
-            SyncJobStatus status,
-            int totalDocs,
-            int exportedDocs,
-            int failedDocs
-    ) {
-    }
-
-    public record TagResponse(Long tagId, String name, long documentCount) {
-    }
-
-    public record DocumentSearchResponse(List<DocumentResponse> items) {
-    }
-
-    public record DocumentResponse(
-            Long docId,
-            String title,
-            String workspaceName,
-            List<String> dingTalkPath,
-            List<String> tags,
-            String contentUrl,
-            OffsetDateTime updatedAt
-    ) {
-    }
-
-    public record ReplaceManualTagsRequest(List<@NotBlank String> tags) {
     }
 }
