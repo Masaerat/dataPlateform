@@ -17,10 +17,11 @@ CREATE TABLE dingtalk_export_job (
     started_at DATETIME,
     finished_at DATETIME,
     created_at DATETIME NOT NULL,
-    updated_at DATETIME NOT NULL,
-    INDEX idx_dingtalk_export_job_status (status),
-    INDEX idx_dingtalk_export_job_created_at (created_at)
+    updated_at DATETIME NOT NULL
 );
+
+CREATE INDEX idx_dingtalk_export_job_status ON dingtalk_export_job (status);
+CREATE INDEX idx_dingtalk_export_job_created_at ON dingtalk_export_job (created_at);
 
 CREATE TABLE dingtalk_export_document (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
@@ -39,7 +40,8 @@ CREATE TABLE dingtalk_export_document (
     finished_at DATETIME,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
-    INDEX idx_dingtalk_export_document_job_id (job_id),
-    INDEX idx_dingtalk_export_document_status (status),
-    UNIQUE KEY uk_dingtalk_export_document_job_dentry (job_id, dentry_uuid)
+    CONSTRAINT uk_dingtalk_export_document_job_dentry UNIQUE (job_id, dentry_uuid)
 );
+
+CREATE INDEX idx_dingtalk_export_document_job_id ON dingtalk_export_document (job_id);
+CREATE INDEX idx_dingtalk_export_document_status ON dingtalk_export_document (status);

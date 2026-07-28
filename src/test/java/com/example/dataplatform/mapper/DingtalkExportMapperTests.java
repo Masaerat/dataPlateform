@@ -1,0 +1,61 @@
+package com.example.dataplatform.mapper;
+
+import com.example.dataplatform.entity.DingtalkExportDocument;
+import com.example.dataplatform.entity.DingtalkExportJob;
+import com.example.dataplatform.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.enums.DingtalkExportJobStatus;
+import org.junit.jupiter.api.Test;
+import org.mybatis.spring.boot.test.autoconfigure.MybatisTest;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@MybatisTest
+class DingtalkExportMapperTests {
+    @Autowired
+    private DingtalkExportJobMapper jobMapper;
+
+    @Autowired
+    private DingtalkExportDocumentMapper documentMapper;
+
+    @Test
+    void insertsAndReadsJobAndDocuments() {
+        LocalDateTime now = LocalDateTime.now();
+        DingtalkExportJob job = new DingtalkExportJob();
+        job.setJobId("exp_mapper_001");
+        job.setOperatorId("operator-1");
+        job.setWikiPath("软件部_AI应用/版本资料");
+        job.setWorkspaceName("软件部_AI应用");
+        job.setFolderPathJson("[\"版本资料\"]");
+        job.setIncludeSubfolders(true);
+        job.setOutputDirectory("E:/exports/dingtalk/exp_mapper_001");
+        job.setStatus(DingtalkExportJobStatus.PENDING);
+        job.setTotalDocs(0);
+        job.setExportedDocs(0);
+        job.setFailedDocs(0);
+        job.setPendingDocs(0);
+        job.setRunningDocs(0);
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+
+        assertThat(jobMapper.insert(job)).isEqualTo(1);
+        assertThat(jobMapper.findByJobId("exp_mapper_001").getStatus()).isEqualTo(DingtalkExportJobStatus.PENDING);
+
+        DingtalkExportDocument document = new DingtalkExportDocument();
+        document.setJobId("exp_mapper_001");
+        document.setDentryUuid("doc-1");
+        document.setDocName("文档A");
+        document.setSourcePathJson("[\"版本资料\",\"文档A\"]");
+        document.setStatus(DingtalkExportDocumentStatus.PENDING);
+        document.setRetryCount(0);
+        document.setMaxRetryCount(0);
+        document.setCreatedAt(now);
+        document.setUpdatedAt(now);
+
+        assertThat(documentMapper.batchInsert(List.of(document))).isEqualTo(1);
+        assertThat(documentMapper.findByJobIdAndStatus("exp_mapper_001", DingtalkExportDocumentStatus.PENDING)).hasSize(1);
+    }
+}
