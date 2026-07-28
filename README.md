@@ -7,8 +7,9 @@
 ## Project Structure
 
 ```text
-dataPlateform/
-  data-platform-server/    Spring Boot 后端服务
+dataPlatform/
+  src/                     Spring Boot 源码
+  pom.xml                  Maven 项目配置
   docs/                    项目统一大纲
   scripts/                 本地初始化脚本
   docker-compose.yml       后续部署参考
@@ -45,7 +46,6 @@ com.example.dataplatform
 
 ```powershell
 mysql -uroot -p < scripts/database/init-local-mysql.sql
-cd data-platform-server
 mvn spring-boot:run
 ```
 
@@ -63,7 +63,6 @@ SPRING_PROFILES_ACTIVE=local
 ## Test
 
 ```powershell
-cd data-platform-server
 mvn test
 ```
 

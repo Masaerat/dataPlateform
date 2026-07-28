@@ -2,7 +2,6 @@
 .vscode/
 *.iml
 target/
-data-platform-server/target/
 *.log
 .env
 .worktrees/

@@ -6,10 +6,10 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 
 @SpringBootApplication
 @ConfigurationPropertiesScan
-public class DataPlatformServerApplication {
+public class DataPlatformApplication {
 
-	public static void main(String[] args) {
-		SpringApplication.run(DataPlatformServerApplication.class, args);
-	}
+    public static void main(String[] args) {
+        SpringApplication.run(DataPlatformApplication.class, args);
+    }
 
 }

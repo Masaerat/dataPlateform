@@ -22,8 +22,9 @@ VO
 当前阶段只保留后端框架项目：
 
 ```text
-dataPlateform/
-  data-platform-server/    Spring Boot 后端服务
+dataPlatform/
+  src/                     Spring Boot 源码
+  pom.xml                  Maven 项目配置
   docs/                    项目统一大纲
   scripts/                 本地初始化脚本
   docker-compose.yml       后续部署参考
@@ -99,14 +100,12 @@ mysql -uroot -p < scripts/database/init-local-mysql.sql
 启动后端：
 
 ```powershell
-cd data-platform-server
 mvn spring-boot:run
 ```
 
 运行测试：
 
 ```powershell
-cd data-platform-server
 mvn test
 ```
 

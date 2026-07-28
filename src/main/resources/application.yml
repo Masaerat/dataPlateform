@@ -1,6 +1,6 @@
 spring:
   application:
-    name: data-platform-server
+    name: data-platform
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:local}
   flyway:
