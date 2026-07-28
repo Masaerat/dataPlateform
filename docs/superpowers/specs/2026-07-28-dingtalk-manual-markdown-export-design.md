@@ -1,230 +1,230 @@
-# DingTalk Manual Markdown Export Design
+# 钉钉知识库手动导出 Markdown 设计
 
-## Purpose
+## 目标
 
-Build the first usable DingTalk document ingestion module for the data platform.
+建设数据中台的第一个可用钉钉文档采集模块。
 
-The first milestone is a manually triggered export flow: a caller provides a DingTalk wiki path and a local output directory, and the backend exports all matching DingTalk documents once into local `Markdown + assets` files.
+第一阶段目标是手动触发一次导出：调用方提供一个钉钉知识库路径和一个本地导出目录，后端把路径下匹配到的钉钉文档一次性导出为本地 `Markdown + assets` 文件。
 
-This spec intentionally does not include scheduled synchronization, search APIs, vector indexing, or a management UI. Those belong to later modules after this export path is reliable.
+本设计暂不包含定时同步、搜索接口、向量索引、RAG 或管理后台。这些能力应在手动导出链路稳定后作为后续模块继续开发。
 
-## User Goal
+## 用户目标
 
-The caller should be able to:
+调用方应该能够完成以下事情：
 
-1. Submit one manual export request.
-2. Specify one DingTalk wiki path to export.
-3. Specify the local directory where exported files should be written.
-4. Query the export job status.
-5. Inspect the generated local Markdown files, assets, and manifests after completion.
+1. 提交一次手动导出请求。
+2. 指定一个要导出的钉钉知识库路径。
+3. 指定导出文件写入的本地目录。
+4. 查询导出任务状态。
+5. 导出完成后，在本地查看生成的 Markdown、图片资源和 manifest 文件。
 
-## Recommended Approach
+## 推荐方案
 
-Use an asynchronous export job.
+采用异步导出任务模型。
 
-The controller creates a job and returns `jobId` immediately. A background service resolves the DingTalk path, collects documents, submits DingTalk DOCX export tasks, downloads DOCX files, converts them to Markdown, and writes the result to the requested local directory.
+Controller 创建任务后立即返回 `jobId`。后台服务继续解析钉钉路径、收集文档、提交钉钉 DOCX 导出任务、下载 DOCX、转换为 Markdown，并写入调用方指定的本地目录。
 
-This is recommended because DingTalk document export is a multi-step remote workflow with pagination, export submission, polling, downloading, and conversion. Keeping the HTTP request open until all documents finish would be fragile.
+推荐异步任务，是因为钉钉文档导出本身包含分页、提交导出任务、轮询、下载和本地转换等多个远程步骤。如果让 HTTP 请求一直阻塞到所有文档导出完成，大目录、网络抖动和接口超时都会让链路不稳定。
 
-## Alternatives Considered
+## 备选方案
 
-### Synchronous API
+### 同步接口
 
-The API blocks until all documents are exported.
+接口阻塞到所有文档导出完成后再返回。
 
-Trade-off: simpler first implementation, but risky for large folders, remote retries, and API timeouts. Not recommended.
+取舍：第一版实现更简单，但大目录、远程重试和接口超时风险较高。不推荐。
 
-### Async Job With ZIP Download
+### 异步任务加 ZIP 下载
 
-The API writes a zip package and exposes a download endpoint.
+接口生成 zip 包，并提供下载地址。
 
-Trade-off: useful for browser downloads, but the current goal is explicitly local export to a caller-specified directory. ZIP packaging can be added later.
+取舍：适合浏览器下载场景，但当前目标是写入调用方指定的本地目录。ZIP 打包可以后续再加。
 
-### Async Job Writing To Local Directory
+### 异步任务写入本地目录
 
-The API writes the final expanded Markdown directory directly to the requested path.
+接口把最终展开后的 Markdown 目录直接写入请求里的本地路径。
 
-Trade-off: requires careful path validation, but best matches the current goal. This is the selected approach.
+取舍：需要严格校验路径安全，但最贴合当前目标。第一阶段采用这个方案。
 
-## Scope
+## 范围
 
-In scope:
+本阶段包含：
 
-- Manual trigger API.
-- DingTalk app credential based access token retrieval.
-- DingTalk wiki path parsing.
-- DingTalk wiki workspace lookup from the first path segment.
-- Folder path resolution from the remaining path segments.
-- Recursive or direct child document collection.
-- DingTalk DOCX export submission and polling.
-- DOCX download.
-- DOCX to `README.md + assets/` conversion.
-- Local directory output under a caller-provided path.
-- Job status persistence in MySQL.
-- Per-document export records and failure reasons.
-- Basic retry and timeout handling for DingTalk export polling.
-- Tests for path resolution, status transitions, local output, conversion, and failure handling.
+- 手动触发导出 API。
+- 基于钉钉应用凭证获取 `accessToken`。
+- 解析钉钉知识库路径。
+- 用路径第一段定位钉钉知识库。
+- 用剩余路径逐级定位目标目录。
+- 按递归或仅直属子节点方式收集文档。
+- 提交并轮询钉钉 DOCX 导出任务。
+- 下载 DOCX 文件。
+- 将 DOCX 转换为 `README.md + assets/`。
+- 将结果写入调用方指定的本地目录。
+- 用 MySQL 持久化任务状态。
+- 记录每个文档的导出状态和失败原因。
+- 对钉钉导出轮询做基础重试和超时处理。
+- 覆盖路径解析、状态流转、本地输出、格式转换和失败处理的测试。
 
-Out of scope:
+本阶段不包含：
 
-- Scheduled synchronization.
-- Incremental change detection.
-- Search API.
-- Vector database or RAG.
-- Frontend page.
-- Multi-tenant permission model beyond DingTalk `operatorId`.
-- Editing or writing DingTalk documents.
-- Deleting local exported files.
+- 定时同步。
+- 增量变更判断。
+- 搜索接口。
+- 向量数据库或 RAG。
+- 前端页面。
+- 超出钉钉 `operatorId` 之外的多租户权限模型。
+- 编辑或写入钉钉文档。
+- 删除本地已导出的文件。
 
-## System Flow
+## 系统流程
 
 ```mermaid
 flowchart TD
-    A["Caller"] --> B["Manual export API"]
-    B --> C["Export job service"]
-    C --> D["Job repository"]
-    C --> E["DingTalk auth client"]
-    E --> F["DingTalk OpenAPI"]
+    A["调用方"] --> B["手动导出 API"]
+    B --> C["导出任务服务"]
+    C --> D["任务持久化"]
+    C --> E["钉钉认证客户端"]
+    E --> F["钉钉 OpenAPI"]
 
-    C --> Q["Wiki path parser"]
-    Q --> G["Wiki path resolver"]
+    C --> Q["知识库路径解析器"]
+    Q --> G["知识库路径定位器"]
     G --> F
-    G --> H["Document collector"]
+    G --> H["文档收集器"]
     H --> F
 
-    H --> I["Document export worker"]
-    I --> J["DOCX export client"]
+    H --> I["文档导出工作器"]
+    I --> J["DOCX 导出客户端"]
     J --> F
-    I --> K["DOCX downloader"]
+    I --> K["DOCX 下载器"]
     K --> F
 
-    K --> L["DOCX to Markdown converter"]
-    L --> M["Local output writer"]
-    M --> N["Caller-specified output directory"]
+    K --> L["DOCX 转 Markdown 转换器"]
+    L --> M["本地输出写入器"]
+    M --> N["调用方指定的本地目录"]
 
-    I --> O["Document export repository"]
+    I --> O["文档导出记录"]
     L --> O
     M --> O
-    C --> P["Job status API"]
+    C --> P["任务状态 API"]
     A --> P
 ```
 
-## Small Modules
+## 小模块
 
-### Manual Export API
+### 手动导出 API
 
-Responsibilities:
+职责：
 
-- Validate request fields.
-- Create an export job.
-- Return `jobId` and initial status.
-- Expose job status query.
+- 校验请求字段。
+- 创建导出任务。
+- 返回 `jobId` 和初始状态。
+- 提供任务状态查询接口。
 
-It should not call DingTalk directly and should not perform conversion logic.
+该模块不直接调用钉钉，也不处理文档转换逻辑。
 
-### Export Job Service
+### 导出任务服务
 
-Responsibilities:
+职责：
 
-- Own the full job lifecycle.
-- Move job status through `PENDING`, `RUNNING`, `SUCCESS`, `PARTIAL_SUCCESS`, or `FAILED`.
-- Coordinate path resolution, document collection, export workers, and local output.
-- Record aggregate counts.
+- 管理完整任务生命周期。
+- 推动任务状态在 `PENDING`、`RUNNING`、`SUCCESS`、`PARTIAL_SUCCESS`、`FAILED` 之间流转。
+- 协调路径定位、文档收集、导出工作器和本地输出。
+- 记录任务级统计数据。
 
-### DingTalk Auth Client
+### 钉钉认证客户端
 
-Responsibilities:
+职责：
 
-- Read `appKey` and `appSecret` from server-side configuration or environment variables.
-- Fetch DingTalk `accessToken`.
-- Cache token until near expiration.
-- Surface auth failures as `DINGTALK_AUTH_FAILED`.
+- 从服务端配置或环境变量读取 `appKey` 和 `appSecret`。
+- 获取钉钉 `accessToken`。
+- 在 token 过期前缓存并复用。
+- 将鉴权失败转换为 `DINGTALK_AUTH_FAILED`。
 
-### Wiki Path Parser
+### 知识库路径解析器
 
-Responsibilities:
+职责：
 
-- Accept a full DingTalk wiki path string.
-- Normalize separators.
-- Split the first segment as `workspaceName`.
-- Split the remaining segments as `folderPath`.
-- Reject empty, ambiguous, or traversal-like path input.
+- 接收完整钉钉知识库路径字符串。
+- 统一路径分隔符。
+- 将第一段解析为 `workspaceName`。
+- 将剩余路径解析为 `folderPath`。
+- 拒绝空路径、歧义路径和类似路径穿越的输入。
 
-Example:
+示例：
 
 ```text
 软件部_AI应用/AI应用/06_项目管理/AI代码审查平台/版本资料/V1.4
 ```
 
-is parsed as:
+解析为：
 
 ```text
 workspaceName = 软件部_AI应用
 folderPath = AI应用 / 06_项目管理 / AI代码审查平台 / 版本资料 / V1.4
 ```
 
-### Wiki Path Resolver
+### 知识库路径定位器
 
-Responsibilities:
+职责：
 
-- List DingTalk wiki workspaces using `operatorId`.
-- Match by `workspaceName`.
-- Resolve `folderPath` segment by segment from `rootNodeId`.
-- Return the target folder node.
+- 使用 `operatorId` 获取钉钉知识库列表。
+- 按 `workspaceName` 匹配目标知识库。
+- 从 `rootNodeId` 开始，按 `folderPath` 逐段定位目录节点。
+- 返回目标目录节点。
 
-If `folderPath` is empty, the target node is the workspace root.
+如果 `folderPath` 为空，目标节点就是知识库根节点。
 
-### Document Collector
+### 文档收集器
 
-Responsibilities:
+职责：
 
-- List child nodes under the target folder.
-- Handle `nextToken` pagination.
-- Collect document nodes.
-- Recurse into child folders only when `includeSubfolders` is true.
-- Preserve the relative path for local output.
+- 查询目标目录下的子节点。
+- 处理 `nextToken` 分页。
+- 收集文档节点。
+- 只有 `includeSubfolders=true` 时才递归子目录。
+- 保留文档相对路径，用于后续本地目录输出。
 
-### Document Export Worker
+### 文档导出工作器
 
-Responsibilities:
+职责：
 
-- Submit one DingTalk DOCX export task per collected document.
-- Poll task status until success, failure, or timeout.
-- Download the DOCX file.
-- Limit concurrent exports. Default concurrency is `3`.
-- Record per-document status.
+- 对每个收集到的文档提交一个钉钉 DOCX 导出任务。
+- 轮询导出任务，直到成功、失败或超时。
+- 下载 DOCX 文件。
+- 限制并发导出数量，默认并发为 `3`。
+- 记录每个文档的导出状态。
 
-### DOCX To Markdown Converter
+### DOCX 转 Markdown 转换器
 
-Responsibilities:
+职责：
 
-- Convert each downloaded DOCX to one local document folder.
-- Generate `README.md`.
-- Extract images to `assets/`.
-- Rewrite image references to local relative paths such as `assets/image-01.png`.
-- Generate per-document `manifest.json`.
+- 将每个下载到的 DOCX 转换成一个本地文档目录。
+- 生成 `README.md`。
+- 将图片提取到 `assets/`。
+- 将 Markdown 图片引用改写为 `assets/image-01.png` 这类本地相对路径。
+- 生成每个文档自己的 `manifest.json`。
 
-The first implementation may support common paragraphs, headings, tables, and images. Unsupported DOCX structures should degrade to readable text where possible and be recorded in the manifest warnings.
+第一版应支持常见段落、标题、表格和图片。暂不支持的 DOCX 结构应尽量降级为可读文本，并在 manifest 的 warnings 中记录。
 
-### Local Output Writer
+### 本地输出写入器
 
-Responsibilities:
+职责：
 
-- Validate the requested output directory.
-- Create a deterministic directory tree matching the DingTalk wiki path.
-- Sanitize folder and document names before writing.
-- Prevent path traversal.
-- Write `README.md`, `assets/`, per-document `manifest.json`, and a global `manifest.json`.
+- 校验请求传入的本地输出目录。
+- 创建与钉钉知识库路径一致的确定性目录结构。
+- 写入前清理文件夹名和文档名里的非法字符。
+- 防止路径穿越。
+- 写入 `README.md`、`assets/`、每个文档的 `manifest.json` 和全局 `manifest.json`。
 
-## API Contract
+## API 契约
 
-### Create Manual Export Job
+### 创建手动导出任务
 
 ```http
 POST /api/dingtalk/markdown-exports
 ```
 
-Request:
+请求体：
 
 ```json
 {
@@ -235,17 +235,17 @@ Request:
 }
 ```
 
-Rules:
+规则：
 
-- `operatorId` is required.
-- `wikiPath` is required.
-- The first `wikiPath` segment is treated as the DingTalk workspace name.
-- The remaining `wikiPath` segments are treated as the folder path inside the workspace.
-- A one-segment `wikiPath` means exporting the whole workspace.
-- `includeSubfolders` defaults to `true`.
-- `outputDirectory` is required and must be a local filesystem path accessible by the backend process.
+- `operatorId` 必填。
+- `wikiPath` 必填。
+- `wikiPath` 第一段视为钉钉知识库名称。
+- `wikiPath` 剩余部分视为知识库内部目录路径。
+- 只有一段的 `wikiPath` 表示导出整个知识库。
+- `includeSubfolders` 默认值为 `true`。
+- `outputDirectory` 必填，且必须是后端进程可访问的本地文件系统路径。
 
-Response:
+响应体：
 
 ```json
 {
@@ -254,13 +254,13 @@ Response:
 }
 ```
 
-### Query Job Status
+### 查询任务状态
 
 ```http
 GET /api/dingtalk/markdown-exports/{jobId}
 ```
 
-Response:
+响应体：
 
 ```json
 {
@@ -279,19 +279,19 @@ Response:
 }
 ```
 
-## Status Model
+## 状态模型
 
 ```text
-PENDING          Job has been created but not started.
-RUNNING          Job is resolving paths, exporting documents, converting, or writing files.
-SUCCESS          All documents exported and converted successfully.
-PARTIAL_SUCCESS  At least one document succeeded and at least one document failed.
-FAILED           No document was exported, or the job failed before document processing could start.
+PENDING          任务已创建，但尚未开始执行。
+RUNNING          任务正在解析路径、导出文档、转换格式或写入文件。
+SUCCESS          所有文档都成功导出并转换。
+PARTIAL_SUCCESS  至少一个文档成功，同时至少一个文档失败。
+FAILED           没有任何文档导出成功，或任务在文档处理开始前失败。
 ```
 
-## Local Output Structure
+## 本地输出结构
 
-For request:
+请求示例：
 
 ```text
 workspaceName = 软件部_AI应用
@@ -299,7 +299,7 @@ folderPath = AI应用 / 06_项目管理 / AI代码审查平台 / 版本资料 / 
 outputDirectory = E:/exports/dingtalk
 ```
 
-Output:
+输出结构：
 
 ```text
 E:/exports/dingtalk/
@@ -322,19 +322,19 @@ E:/exports/dingtalk/
                   assets/
 ```
 
-If a name contains invalid path characters, the writer replaces them with safe characters and records the original DingTalk name in the manifest.
+如果名称包含非法路径字符，写入器应替换为安全字符，并在 manifest 中记录原始钉钉名称。
 
-## Persistence
+## 持久化
 
-Use MySQL and Flyway migrations for durable job tracking.
+使用 MySQL 和 Flyway 迁移脚本持久化任务状态。
 
-Minimum tables:
+最少需要两张表。
 
 ### dingtalk_export_job
 
-Stores one manual export job.
+保存一次手动导出任务。
 
-Key fields:
+关键字段：
 
 - `job_id`
 - `operator_id`
@@ -355,9 +355,9 @@ Key fields:
 
 ### dingtalk_export_document
 
-Stores one row per collected document.
+保存每个被收集到的文档。
 
-Key fields:
+关键字段：
 
 - `id`
 - `job_id`
@@ -372,11 +372,11 @@ Key fields:
 - `created_at`
 - `updated_at`
 
-## Error Handling
+## 错误处理
 
-Use the existing global exception pattern and add module-specific error codes.
+沿用项目已有的全局异常处理模式，并新增该模块自己的错误码。
 
-Expected error codes:
+预期错误码：
 
 ```text
 DINGTALK_AUTH_FAILED
@@ -392,13 +392,13 @@ LOCAL_OUTPUT_WRITE_FAILED
 EXPORT_JOB_NOT_FOUND
 ```
 
-Job-level failures before document collection should mark the job `FAILED`.
+文档收集开始前发生的任务级失败，应将任务状态标记为 `FAILED`。
 
-Single-document failures after collection should not stop the whole job. The failed document should be recorded, and the final job status should become `PARTIAL_SUCCESS` if at least one document succeeds.
+文档收集完成后的单文档失败，不应中断整个任务。失败文档需要记录错误信息；只要至少一个文档成功，最终任务状态就是 `PARTIAL_SUCCESS`。
 
-## Configuration
+## 配置
 
-Add configuration keys through environment variables and `application.yml` defaults:
+通过环境变量和 `application.yml` 默认值增加配置项：
 
 ```text
 DINGTALK_APP_KEY
@@ -409,53 +409,53 @@ DINGTALK_EXPORT_POLL_TIMEOUT_SECONDS=300
 DINGTALK_TEMP_DIRECTORY
 ```
 
-Secrets must never be accepted from API request bodies.
+密钥只能放在服务端配置中，不能从 API 请求体传入。
 
-## Security And Path Safety
+## 安全与路径约束
 
-- `outputDirectory` must be normalized before use.
-- Relative traversal such as `../` must be rejected.
-- Document and folder names must be sanitized before writing.
-- The backend process must only write under the normalized requested output directory.
-- Existing files should not be overwritten silently. If a target job output directory already exists, create a unique job subdirectory or fail with a clear error. The first implementation should create a unique job subdirectory under `outputDirectory`.
+- 使用 `outputDirectory` 前必须先规范化路径。
+- 必须拒绝 `../` 这类相对路径穿越输入。
+- 文档名和文件夹名写入本地前必须做非法字符清理。
+- 后端进程只能写入规范化后的请求输出目录下。
+- 不允许静默覆盖已有文件。如果目标任务输出目录已存在，应创建唯一任务子目录或明确失败。第一版采用在 `outputDirectory` 下创建唯一任务子目录的方式。
 
-## Testing Plan
+## 测试计划
 
-Unit tests:
+单元测试：
 
-- Request validation.
-- Wiki path parsing.
-- Workspace matching.
-- Folder path segment resolution.
-- Pagination handling for workspace and node lists.
-- Recursive and non-recursive document collection.
-- Status transition rules.
-- Path sanitization.
-- DOCX image extraction and local Markdown image rewriting.
+- 请求参数校验。
+- 钉钉知识库路径解析。
+- 知识库名称匹配。
+- 目录路径逐段定位。
+- 知识库列表和节点列表分页处理。
+- 递归和非递归文档收集。
+- 任务状态流转规则。
+- 本地路径清理。
+- DOCX 图片提取和 Markdown 本地图片引用改写。
 
-Integration-style tests with mocked DingTalk client:
+使用模拟钉钉客户端的集成风格测试：
 
-- Full successful export of a folder with multiple documents.
-- One-segment `wikiPath` exports the workspace root.
-- `includeSubfolders=false` only exports direct child documents.
-- Missing workspace returns `DINGTALK_WORKSPACE_NOT_FOUND`.
-- Missing folder segment returns `DINGTALK_NODE_NOT_FOUND`.
-- One document export failure produces `PARTIAL_SUCCESS`.
-- DOCX conversion failure records the document failure.
-- Invalid output path fails the job clearly.
+- 完整导出包含多个文档的目录。
+- 只有一段的 `wikiPath` 导出整个知识库根目录。
+- `includeSubfolders=false` 时只导出直属文档。
+- 知识库不存在时返回 `DINGTALK_WORKSPACE_NOT_FOUND`。
+- 目录路径中某一段不存在时返回 `DINGTALK_NODE_NOT_FOUND`。
+- 某个文档导出失败时，整体任务结果为 `PARTIAL_SUCCESS`。
+- DOCX 转换失败时记录对应文档失败。
+- 本地输出路径非法时任务明确失败。
 
-Manual acceptance:
+人工验收：
 
-- Submit a manual export request for a real DingTalk wiki path.
-- Confirm generated local directory exists.
-- Confirm every successful document has `README.md`.
-- Confirm images are local under `assets/`.
-- Confirm no Markdown image points to DingTalk `/core/api/resources/img/...`.
-- Confirm global and per-document manifests explain success and failure outcomes.
+- 用真实钉钉知识库路径提交一次手动导出请求。
+- 确认本地生成了导出目录。
+- 确认每个成功文档都有 `README.md`。
+- 确认图片都落在本地 `assets/` 目录下。
+- 确认 Markdown 图片不再指向钉钉 `/core/api/resources/img/...`。
+- 确认全局和单文档 manifest 能说明成功和失败结果。
 
-## Implementation Notes For This Project
+## 当前项目实现约束
 
-Follow the existing SpringMVC package convention:
+遵循当前 SpringMVC 包结构约定：
 
 ```text
 controller
@@ -470,18 +470,18 @@ util
 config
 ```
 
-Use MyBatis mappers for persistence and Flyway for schema migrations.
+使用 MyBatis Mapper 做持久化，使用 Flyway 做数据库迁移。
 
-Use a dedicated DingTalk client abstraction so service tests can mock remote API behavior without real DingTalk calls.
+钉钉远程调用必须封装为独立客户端抽象，方便 Service 测试时模拟远程 API 行为，避免测试依赖真实钉钉。
 
-Keep DOCX conversion behind an interface so the converter can be improved later without changing the export orchestration.
+DOCX 转 Markdown 必须放在独立接口后面，方便后续增强转换质量时不影响导出编排逻辑。
 
-## Open Decisions
+## 已定默认决策
 
-The spec chooses these defaults so implementation can start:
+为保证后续可以直接进入实现计划，本设计固定以下默认决策：
 
-- Export jobs are asynchronous.
-- Output is expanded local Markdown directories, not zip.
-- A unique job subdirectory is created under the caller-provided `outputDirectory`.
-- DOCX is the only source export format.
-- Default document export concurrency is `3`.
+- 导出任务采用异步执行。
+- 输出形式为展开后的本地 Markdown 目录，不是 zip。
+- 在调用方提供的 `outputDirectory` 下创建唯一任务子目录。
+- 钉钉源导出格式只使用 DOCX。
+- 默认文档导出并发数为 `3`。
