@@ -76,7 +76,7 @@ Lombok
 
 ```text
 Spring Boot 启动类
-application.yml / application-local.yml
+application.yml
 Knife4j OpenAPI 配置
 MyBatis Mapper 扫描配置
 通用业务异常 BusinessException

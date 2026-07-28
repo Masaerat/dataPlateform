@@ -55,7 +55,6 @@ mvn spring-boot:run
 DB_URL=jdbc:mysql://localhost:3306/data_platform
 DB_USERNAME=root
 DB_PASSWORD=root
-SPRING_PROFILES_ACTIVE=local
 ```
 
 如需修改，使用环境变量覆盖即可。
