@@ -19,12 +19,11 @@ VO
 
 ## 2. 项目结构
 
-项目采用前后端分离结构：
+当前阶段只保留后端框架项目：
 
 ```text
 dataPlateform/
   data-platform-server/    Spring Boot 后端服务
-  data-platform-admin/     Vue 后台管理前端
   docs/                    项目统一大纲
   scripts/                 本地初始化脚本
   docker-compose.yml       后续部署参考
@@ -72,23 +71,7 @@ Knife4j: 4.5.0
 Lombok
 ```
 
-## 5. 前端技术栈
-
-后台管理前端后续采用：
-
-```text
-Vue 3
-Vite
-TypeScript
-Element Plus
-Pinia
-Vue Router
-Axios
-```
-
-当前只保留 `data-platform-admin` 占位目录，暂不初始化具体页面。
-
-## 6. 已保留的后端基础能力
+## 5. 已保留的后端基础能力
 
 ```text
 Spring Boot 启动类
@@ -103,7 +86,7 @@ MySQL 本地初始化脚本
 Flyway 迁移目录占位
 ```
 
-## 7. 本地开发
+## 6. 本地开发
 
 本地开发使用本机 Apache Maven 和本机 MySQL，不依赖 Maven Wrapper。
 
@@ -133,7 +116,7 @@ Knife4j 地址：
 http://localhost:8080/doc.html
 ```
 
-## 8. 开发约束
+## 7. 开发约束
 
 ```text
 不提前定义业务实体

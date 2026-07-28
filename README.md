@@ -9,7 +9,6 @@
 ```text
 dataPlateform/
   data-platform-server/    Spring Boot 后端服务
-  data-platform-admin/     Vue 后台管理前端
   docs/                    项目统一大纲
   scripts/                 本地初始化脚本
   docker-compose.yml       后续部署参考
