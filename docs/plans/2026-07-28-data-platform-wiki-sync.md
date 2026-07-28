@@ -6,7 +6,7 @@
 
 **Architecture:** Create a modular Spring Boot backend with clear packages for DingTalk integration, sync jobs, document storage, conversion, wiki indexing, and REST APIs. Phase one uses MySQL metadata plus server-local document files, while DingTalk calls are abstracted behind interfaces so tests can use fakes.
 
-**Tech Stack:** Java 21, Spring Boot, Spring Web, MyBatis, MySQL, Flyway, Spring Scheduler, Maven Wrapper, Docker Compose.
+**Tech Stack:** Java 21, Spring Boot, Spring Web, MyBatis, MySQL, Flyway, Spring Scheduler, Apache Maven, Docker Compose.
 
 ## Global Constraints
 
@@ -23,9 +23,6 @@
 
 ```text
 pom.xml
-mvnw
-mvnw.cmd
-.mvn/wrapper/maven-wrapper.properties
 docker-compose.yml
 .gitignore
 src/main/java/com/example/dataplatform/DataPlatformApplication.java
@@ -50,9 +47,6 @@ src/test/java/com/example/dataplatform/wiki/service/WikiDocumentServiceTest.java
 
 **Files:**
 - Create: `pom.xml`
-- Create: `mvnw`
-- Create: `mvnw.cmd`
-- Create: `.mvn/wrapper/maven-wrapper.properties`
 - Create: `.gitignore`
 - Create: `src/main/java/com/example/dataplatform/DataPlatformApplication.java`
 - Create: `src/main/resources/application.yml`
@@ -64,22 +58,22 @@ src/test/java/com/example/dataplatform/wiki/service/WikiDocumentServiceTest.java
 
 Create a Maven Spring Boot project with Java 21, Spring Web, Validation, MyBatis, MySQL Driver, Flyway, Lombok, Spring Configuration Processor, and SpringDoc OpenAPI if available from the chosen Spring Boot generation source.
 
-- [ ] **Step 2: Verify wrapper**
+- [ ] **Step 2: Verify Maven**
 
 Run:
 
 ```powershell
-.\mvnw.cmd -version
+mvn -version
 ```
 
-Expected: Maven runs through the wrapper and reports Java 21.
+Expected: Apache Maven runs and reports Java 21.
 
 - [ ] **Step 3: Verify app test phase**
 
 Run:
 
 ```powershell
-.\mvnw.cmd test
+mvn test
 ```
 
 Expected: tests pass.
@@ -108,7 +102,7 @@ Create MySQL DDL with bigint primary keys, DingTalk document unique keys, tag so
 Run:
 
 ```powershell
-.\mvnw.cmd test
+mvn test
 ```
 
 Expected: project compiles and tests pass.
@@ -155,7 +149,7 @@ Return JSON shape:
 Run:
 
 ```powershell
-.\mvnw.cmd test
+mvn test
 ```
 
 Expected: project compiles and tests pass.
@@ -189,7 +183,7 @@ Use trimming, duplicate removal preserving order, and prefix normalization for `
 Run:
 
 ```powershell
-.\mvnw.cmd -Dtest=TagGeneratorTest test
+mvn -Dtest=TagGeneratorTest test
 ```
 
 Expected: tests pass.
@@ -224,7 +218,7 @@ Create controllers matching the phase-one API surface. Methods can return empty 
 Run:
 
 ```powershell
-.\mvnw.cmd test
+mvn test
 ```
 
 Expected: project compiles and tests pass.

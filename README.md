@@ -27,7 +27,7 @@ data-platform-admin/
 ```powershell
 mysql -uroot -p < scripts/database/init-local-mysql.sql
 cd data-platform-server
-.\mvnw.cmd spring-boot:run
+mvn spring-boot:run
 ```
 
 默认本地连接信息：
@@ -45,7 +45,7 @@ SPRING_PROFILES_ACTIVE=local
 
 ```powershell
 cd data-platform-server
-.\mvnw.cmd test
+mvn test
 ```
 
 ## API Docs

@@ -5,10 +5,11 @@
 ## 1. Required Software
 
 - JDK 21
+- Apache Maven 3.9.x
 - MySQL 8
 - Git
 
-项目自带 Maven Wrapper，不需要单独安装 Maven。
+项目使用本机 Apache Maven，不使用 Maven Wrapper。
 
 ## 2. Initialize MySQL
 
@@ -53,7 +54,7 @@ $env:DB_PASSWORD="your-password"
 
 ```powershell
 cd data-platform-server
-.\mvnw.cmd spring-boot:run
+mvn spring-boot:run
 ```
 
 ## 5. API Documentation
@@ -74,5 +75,5 @@ http://localhost:8080/v3/api-docs
 
 ```powershell
 cd data-platform-server
-.\mvnw.cmd test
+mvn test
 ```

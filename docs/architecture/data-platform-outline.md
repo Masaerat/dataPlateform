@@ -24,7 +24,7 @@
 
 ## 3. 技术栈
 
-后端采用 Java 21、Spring Boot、Spring Web、MyBatis、MySQL、Flyway、Spring Scheduler。项目通过 Maven Wrapper 构建，方便服务器和开发机在不预装 Maven 的情况下运行。
+后端采用 Java 21、Spring Boot、Spring Web、MyBatis、MySQL、Flyway、Spring Scheduler。项目使用本机 Apache Maven 构建，不使用 Maven Wrapper。
 
 后台管理后续采用 Vue 3、Vite、TypeScript、Element Plus。前端不在一期第一步实现，但后端接口会提前按后台管理场景设计。
 

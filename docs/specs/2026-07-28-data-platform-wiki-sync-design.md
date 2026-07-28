@@ -33,7 +33,7 @@ The first phase intentionally excludes RAG, vector search, full-text search, a f
 - MySQL 8
 - Flyway
 - Spring Scheduler for phase-one scheduled jobs
-- Maven Wrapper
+- Apache Maven 3.9.x
 - Docker Compose for local MySQL and future service deployment
 - Vue 3, Vite, TypeScript, and Element Plus for the later admin UI
 

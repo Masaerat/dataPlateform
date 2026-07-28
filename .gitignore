@@ -3,7 +3,6 @@
 *.iml
 target/
 data-platform-server/target/
-.mvn/wrapper/maven-wrapper.jar
 *.log
 .env
 .worktrees/
