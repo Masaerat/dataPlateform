@@ -8,11 +8,11 @@
 
 ```text
 dataPlateform/
-  docs/                    项目级文档、设计、计划和本地开发说明
   data-platform-server/    Spring Boot 后端服务
   data-platform-admin/     Vue 后台管理前端
-  deploy/                  后续服务器部署配置
+  docs/                    项目统一大纲
   scripts/                 本地初始化脚本
+  docker-compose.yml       后续部署参考
 ```
 
 后端采用标准 SpringMVC 三层结构：
@@ -82,8 +82,4 @@ http://localhost:8080/v3/api-docs
 
 ## Documents
 
-- 项目大纲：`docs/architecture/data-platform-outline.md`
-- 钉钉导出方案：`docs/architecture/dingtalk-markdown-export-plan.md`
-- 一期设计：`docs/specs/2026-07-28-data-platform-wiki-sync-design.md`
-- 实现计划：`docs/plans/2026-07-28-data-platform-wiki-sync.md`
-- 本地开发：`docs/setup/local-development.md`
+- 项目统一大纲：`docs/project-outline.md`
