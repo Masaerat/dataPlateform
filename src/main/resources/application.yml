@@ -27,3 +27,13 @@ springdoc:
     enabled: true
   swagger-ui:
     enabled: true
+
+dingtalk:
+  export:
+    app-key: ${DINGTALK_APP_KEY:}
+    app-secret: ${DINGTALK_APP_SECRET:}
+    export-concurrency: ${DINGTALK_EXPORT_CONCURRENCY:3}
+    export-poll-interval-seconds: ${DINGTALK_EXPORT_POLL_INTERVAL_SECONDS:2}
+    export-poll-timeout-seconds: ${DINGTALK_EXPORT_POLL_TIMEOUT_SECONDS:300}
+    export-max-retry-count: ${DINGTALK_EXPORT_MAX_RETRY_COUNT:0}
+    temp-directory: ${DINGTALK_TEMP_DIRECTORY:${java.io.tmpdir}/data-platform-dingtalk}
