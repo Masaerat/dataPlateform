@@ -8,6 +8,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class DingtalkExportProperties {
     private String appKey;
     private String appSecret;
+    private String operatorId;
     private int exportConcurrency = 3;
     private int exportPollIntervalSeconds = 2;
     private int exportPollTimeoutSeconds = 300;

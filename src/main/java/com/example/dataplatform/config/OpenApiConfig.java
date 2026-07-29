@@ -20,7 +20,7 @@ public class OpenApiConfig {
                         .contact(new Contact().name("Data Platform Team"))
                         .license(new License().name("Internal")))
                 .externalDocs(new ExternalDocumentation()
-                        .description("项目文档")
+                        .description("Project documentation")
                         .url("/"));
     }
 }
