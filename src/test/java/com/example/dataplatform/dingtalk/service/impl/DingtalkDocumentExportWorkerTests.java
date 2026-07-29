@@ -79,6 +79,69 @@ class DingtalkDocumentExportWorkerTests {
         assertThat(client.formats).containsExactly("markdown");
     }
 
+    @Test
+    void downloadsReferencedDocumentsAndRewritesLinksToLocalReadmes() throws Exception {
+        DingtalkExportDocument document = newDocument();
+        ReferencedDocumentClient client = new ReferencedDocumentClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50)
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        Path documentDirectory = Path.of(result.getLocalPath());
+        String readme = Files.readString(documentDirectory.resolve("README.md"));
+        Path referencedDirectory = documentDirectory.resolve("references").resolve("原型设计方案");
+        String referencedReadme = Files.readString(referencedDirectory.resolve("README.md"));
+
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.SUCCESS);
+        assertThat(readme).contains("[原型设计方案](references/原型设计方案/README.md)");
+        assertThat(readme).doesNotContain("dentryUuid=doc-2");
+        assertThat(referencedReadme).contains("# Referenced Markdown");
+        assertThat(referencedReadme).contains("![ref.png](assets/image-01.png)");
+        assertThat(Files.readAllBytes(referencedDirectory.resolve("assets/image-01.png")))
+                .containsExactly(4, 5, 6);
+        assertThat(client.exportedDentryUuids).containsExactly("doc-1", "doc-1", "doc-2", "doc-2");
+    }
+
+    @Test
+    void downloadsNonMarkdownLinksAsAttachmentsAndRewritesLinks() throws Exception {
+        DingtalkExportDocument document = newDocument();
+        AttachmentLinkClient client = new AttachmentLinkClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50)
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        Path documentDirectory = Path.of(result.getLocalPath());
+        String readme = Files.readString(documentDirectory.resolve("README.md"));
+
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.SUCCESS);
+        assertThat(readme).contains("[release-package](attachments/release-package.rar)");
+        assertThat(readme).contains("[binary-node.rar](attachments/binary-node.rar)");
+        assertThat(readme).contains("[account-sheet](attachments/account-sheet.xlsx)");
+        assertThat(Files.readAllBytes(documentDirectory.resolve("attachments").resolve("release-package.rar")))
+                .containsExactly(7, 8, 9);
+        assertThat(Files.readAllBytes(documentDirectory.resolve("attachments").resolve("binary-node.rar")))
+                .containsExactly(10, 11, 12);
+        assertThat(Files.readAllBytes(documentDirectory.resolve("attachments").resolve("account-sheet.xlsx")))
+                .containsExactly(13, 14, 15);
+        assertThat(client.downloadedUrls).contains("https://example.test/files/release-package.rar");
+    }
+
     private DingtalkExportDocument newDocument() {
         DingtalkExportDocument document = new DingtalkExportDocument();
         document.setId(1L);
@@ -160,6 +223,122 @@ class DingtalkDocumentExportWorkerTests {
         public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
             formats.add(targetFormat);
             throw new RuntimeException("targetFormat unsupported: " + targetFormat);
+        }
+    }
+
+    private static class ReferencedDocumentClient extends FakeDingtalkClient {
+        private final List<String> exportedDentryUuids = new ArrayList<>();
+
+        @Override
+        public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
+            exportedDentryUuids.add(dentryUuid);
+            return new DingtalkExportSubmitResult(
+                    "task-" + dentryUuid + "-" + targetFormat,
+                    "https://example.test/" + dentryUuid + "." + targetFormat
+            );
+        }
+
+        @Override
+        public void downloadFile(String downloadUrl, Path targetFile) {
+            try {
+                if (downloadUrl.endsWith("doc-1.markdown")) {
+                    Files.writeString(targetFile, "# Main Markdown\n\n[原型设计方案](https://alidocs.dingtalk.com/i/nodes/doc-2?utm_scene=team_space)\n");
+                    return;
+                }
+                if (downloadUrl.endsWith("doc-2.markdown")) {
+                    Files.writeString(targetFile, "# Referenced Markdown\n\n![ref.png](/core/api/resources/img/ref \"\")\n");
+                    return;
+                }
+                writeDocxWithImage(targetFile, downloadUrl.contains("doc-2") ? new byte[]{4, 5, 6} : new byte[]{1, 2, 3});
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
+        }
+
+        private void writeDocxWithImage(Path targetFile, byte[] imageBytes) throws Exception {
+            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(targetFile))) {
+                zip.putNextEntry(new ZipEntry("word/document.xml"));
+                zip.write("""
+                        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                          <w:body><w:p><w:r><w:t>Ignored DOCX body</w:t></w:r></w:p></w:body>
+                        </w:document>
+                        """.getBytes());
+                zip.closeEntry();
+
+                zip.putNextEntry(new ZipEntry("word/media/image1.png"));
+                zip.write(imageBytes);
+                zip.closeEntry();
+            }
+        }
+    }
+
+    private static class AttachmentLinkClient extends FakeDingtalkClient {
+        private final List<String> downloadedUrls = new ArrayList<>();
+
+        @Override
+        public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
+            if ("binary-node".equals(dentryUuid)) {
+                throw new RuntimeException("targetFormat unsupported: " + targetFormat);
+            }
+            if ("sheet-node".equals(dentryUuid) && "markdown".equals(targetFormat)) {
+                throw new RuntimeException("document type 'axls' can only be exported as xlsx");
+            }
+            if ("sheet-node".equals(dentryUuid) && "xlsx".equals(targetFormat)) {
+                return new DingtalkExportSubmitResult("task-sheet-xlsx", "https://example.test/sheet-node.xlsx");
+            }
+            return switch (targetFormat) {
+                case "markdown" -> new DingtalkExportSubmitResult("task-markdown", "https://example.test/document.md");
+                case "docx" -> new DingtalkExportSubmitResult("task-docx", "https://example.test/document.docx");
+                default -> throw new RuntimeException("targetFormat unsupported: " + targetFormat);
+            };
+        }
+
+        @Override
+        public void downloadFile(String downloadUrl, Path targetFile) {
+            try {
+                downloadedUrls.add(downloadUrl);
+                if (downloadUrl.endsWith("document.md")) {
+                    Files.writeString(targetFile, """
+                            # Main Markdown
+
+                            [release-package](https://example.test/files/release-package.rar)
+
+                            [binary-node.rar](https://alidocs.dingtalk.com/i/nodes/binary-node?utm_scene=team_space)
+
+                            [account-sheet](https://alidocs.dingtalk.com/i/nodes/sheet-node?utm_scene=team_space)
+                            """);
+                    return;
+                }
+                if (downloadUrl.endsWith("release-package.rar")) {
+                    Files.write(targetFile, new byte[]{7, 8, 9});
+                    return;
+                }
+                if (downloadUrl.contains("binary-node")) {
+                    Files.write(targetFile, new byte[]{10, 11, 12});
+                    return;
+                }
+                if (downloadUrl.endsWith("sheet-node.xlsx")) {
+                    Files.write(targetFile, new byte[]{13, 14, 15});
+                    return;
+                }
+                writeDocxWithImage(targetFile);
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
+        }
+
+        private void writeDocxWithImage(Path targetFile) throws Exception {
+            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(targetFile))) {
+                zip.putNextEntry(new ZipEntry("word/document.xml"));
+                zip.write("""
+                        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                          <w:body><w:p><w:r><w:t>Ignored DOCX body</w:t></w:r></w:p></w:body>
+                        </w:document>
+                        """.getBytes());
+                zip.closeEntry();
+            }
         }
     }
 }
