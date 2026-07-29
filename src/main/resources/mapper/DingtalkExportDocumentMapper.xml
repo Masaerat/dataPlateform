@@ -2,15 +2,15 @@
 <!DOCTYPE mapper
         PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.example.dataplatform.mapper.DingtalkExportDocumentMapper">
-    <resultMap id="DocumentResultMap" type="com.example.dataplatform.entity.DingtalkExportDocument">
+<mapper namespace="com.example.dataplatform.dingtalk.mapper.DingtalkExportDocumentMapper">
+    <resultMap id="DocumentResultMap" type="com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument">
         <id column="id" property="id"/>
         <result column="job_id" property="jobId"/>
         <result column="dentry_uuid" property="dentryUuid"/>
         <result column="doc_name" property="docName"/>
         <result column="source_path_json" property="sourcePathJson"/>
         <result column="local_path" property="localPath"/>
-        <result column="status" property="status" javaType="com.example.dataplatform.enums.DingtalkExportDocumentStatus"/>
+        <result column="status" property="status" javaType="com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus"/>
         <result column="retry_count" property="retryCount"/>
         <result column="max_retry_count" property="maxRetryCount"/>
         <result column="dingtalk_task_id" property="dingtalkTaskId"/>
@@ -54,7 +54,7 @@
         ORDER BY id
     </select>
 
-    <update id="updateProgress" parameterType="com.example.dataplatform.entity.DingtalkExportDocument">
+    <update id="updateProgress" parameterType="com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument">
         UPDATE dingtalk_export_document
         SET local_path = #{localPath},
             status = #{status},
