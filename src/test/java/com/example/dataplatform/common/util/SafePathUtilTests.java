@@ -1,4 +1,4 @@
-package com.example.dataplatform.util;
+package com.example.dataplatform.common.util;
 
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;

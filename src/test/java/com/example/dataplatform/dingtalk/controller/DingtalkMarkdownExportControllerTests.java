@@ -1,9 +1,9 @@
-package com.example.dataplatform.controller;
+package com.example.dataplatform.dingtalk.controller;
 
-import com.example.dataplatform.enums.DingtalkExportJobStatus;
-import com.example.dataplatform.service.DingtalkMarkdownExportService;
-import com.example.dataplatform.vo.DingtalkMarkdownExportCreateResponse;
-import com.example.dataplatform.vo.DingtalkMarkdownExportJobResponse;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportJobStatus;
+import com.example.dataplatform.dingtalk.service.DingtalkMarkdownExportService;
+import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportCreateResponse;
+import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -35,7 +35,6 @@ class DingtalkMarkdownExportControllerTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "operatorId": "operator-1",
                                   "wikiPath": "software/ai/version",
                                   "outputDirectory": "E:/exports/dingtalk"
                                 }

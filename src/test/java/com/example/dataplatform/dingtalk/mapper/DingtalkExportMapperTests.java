@@ -1,9 +1,9 @@
-package com.example.dataplatform.mapper;
+package com.example.dataplatform.dingtalk.mapper;
 
-import com.example.dataplatform.entity.DingtalkExportDocument;
-import com.example.dataplatform.entity.DingtalkExportJob;
-import com.example.dataplatform.enums.DingtalkExportDocumentStatus;
-import com.example.dataplatform.enums.DingtalkExportJobStatus;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportJob;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportJobStatus;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.boot.test.autoconfigure.MybatisTest;
 import org.springframework.beans.factory.annotation.Autowired;

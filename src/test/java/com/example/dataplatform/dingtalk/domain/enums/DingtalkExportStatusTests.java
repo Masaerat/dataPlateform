@@ -1,4 +1,4 @@
-package com.example.dataplatform.enums;
+package com.example.dataplatform.dingtalk.domain.enums;
 
 import org.junit.jupiter.api.Test;
 

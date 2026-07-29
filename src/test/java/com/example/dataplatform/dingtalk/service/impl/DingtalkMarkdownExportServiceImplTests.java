@@ -1,19 +1,20 @@
-package com.example.dataplatform.service.impl;
+package com.example.dataplatform.dingtalk.service.impl;
 
-import com.example.dataplatform.dto.DingtalkMarkdownExportCreateRequest;
-import com.example.dataplatform.entity.DingtalkExportDocument;
-import com.example.dataplatform.entity.DingtalkExportJob;
-import com.example.dataplatform.enums.DingtalkExportDocumentStatus;
-import com.example.dataplatform.enums.DingtalkExportJobStatus;
-import com.example.dataplatform.mapper.DingtalkExportDocumentMapper;
-import com.example.dataplatform.mapper.DingtalkExportJobMapper;
-import com.example.dataplatform.service.export.DingtalkDocumentCollector;
-import com.example.dataplatform.service.export.DingtalkDocumentTaskScheduler;
-import com.example.dataplatform.service.export.DingtalkWikiPathResolver;
-import com.example.dataplatform.service.export.WikiPathParser;
-import com.example.dataplatform.service.export.model.CollectedDingtalkDocument;
-import com.example.dataplatform.service.export.model.ParsedWikiPath;
-import com.example.dataplatform.service.export.model.ResolvedWikiFolder;
+import com.example.dataplatform.config.DingtalkExportProperties;
+import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportJob;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportJobStatus;
+import com.example.dataplatform.dingtalk.mapper.DingtalkExportDocumentMapper;
+import com.example.dataplatform.dingtalk.mapper.DingtalkExportJobMapper;
+import com.example.dataplatform.dingtalk.service.impl.DingtalkDocumentCollector;
+import com.example.dataplatform.dingtalk.service.impl.DingtalkDocumentTaskScheduler;
+import com.example.dataplatform.dingtalk.service.impl.DingtalkWikiPathResolver;
+import com.example.dataplatform.dingtalk.service.impl.WikiPathParser;
+import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
+import com.example.dataplatform.dingtalk.domain.internal.ParsedWikiPath;
+import com.example.dataplatform.dingtalk.domain.internal.ResolvedWikiFolder;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -52,9 +53,10 @@ class DingtalkMarkdownExportServiceImplTests {
     @Test
     void createPersistsJobDiscoversDocumentsAndSchedulesExport() {
         DingtalkMarkdownExportCreateRequest request = new DingtalkMarkdownExportCreateRequest();
-        request.setOperatorId("operator-1");
         request.setWikiPath("workspace/folder");
         request.setOutputDirectory("E:/exports/dingtalk");
+        DingtalkExportProperties properties = new DingtalkExportProperties();
+        properties.setOperatorId("configured-operator");
 
         ParsedWikiPath parsed = new ParsedWikiPath("workspace", List.of("folder"));
         ResolvedWikiFolder folder = new ResolvedWikiFolder("workspace", List.of("folder"), "node-1");
@@ -66,8 +68,8 @@ class DingtalkMarkdownExportServiceImplTests {
             return 1;
         }).when(jobMapper).insert(any());
         when(jobMapper.findByJobId(any())).thenAnswer(invocation -> persistedJob.get());
-        when(pathResolver.resolve("operator-1", parsed)).thenReturn(folder);
-        when(documentCollector.collect("operator-1", folder, true))
+        when(pathResolver.resolve("configured-operator", parsed)).thenReturn(folder);
+        when(documentCollector.collect("configured-operator", folder, true))
                 .thenReturn(List.of(new CollectedDingtalkDocument("doc-1", "Doc 1", List.of("folder", "Doc 1"))));
         when(documentMapper.findByJobId(any())).thenAnswer(invocation -> {
             DingtalkExportDocument document = new DingtalkExportDocument();
@@ -76,7 +78,7 @@ class DingtalkMarkdownExportServiceImplTests {
         });
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
-                pathResolver, documentCollector, taskScheduler, sameThreadExecutor, new ObjectMapper());
+                pathResolver, documentCollector, taskScheduler, sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.create(request);
 
@@ -87,7 +89,8 @@ class DingtalkMarkdownExportServiceImplTests {
         verify(documentMapper).batchInsert(documents.capture());
         assertThat(documents.getValue()).hasSize(1);
         assertThat(documents.getValue().getFirst().getStatus()).isEqualTo(DingtalkExportDocumentStatus.PENDING);
-        verify(taskScheduler).process(eq("operator-1"), eq(response.getJobId()), any());
+        assertThat(persistedJob.get().getOperatorId()).isEqualTo("configured-operator");
+        verify(taskScheduler).process(eq("configured-operator"), eq(response.getJobId()), any());
         assertThat(persistedJob.get().getStatus()).isEqualTo(DingtalkExportJobStatus.SUCCESS);
         assertThat(persistedJob.get().getExportedDocs()).isEqualTo(1);
     }
@@ -105,9 +108,11 @@ class DingtalkMarkdownExportServiceImplTests {
         job.setExportedDocs(2);
         job.setFailedDocs(0);
         when(jobMapper.findByJobId("exp_001")).thenReturn(job);
+        DingtalkExportProperties properties = new DingtalkExportProperties();
+        properties.setOperatorId("configured-operator");
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
-                pathResolver, documentCollector, taskScheduler, sameThreadExecutor, new ObjectMapper());
+                pathResolver, documentCollector, taskScheduler, sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.get("exp_001");
 

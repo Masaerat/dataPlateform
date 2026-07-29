@@ -1,11 +1,6 @@
 package com.example.dataplatform.architecture;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.stereotype.Component;
-import org.springframework.stereotype.Service;
-
-import java.lang.annotation.Annotation;
-import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -26,7 +21,7 @@ class LayeringArchitectureTests {
 
     @Test
     void mapperInterfacesDoNotContainSqlAnnotations() throws Exception {
-        Path mapperRoot = Path.of("src/main/java/com/example/dataplatform/mapper");
+        Path mapperRoot = Path.of("src/main/java/com/example/dataplatform/dingtalk/mapper");
 
         List<String> violations = Files.walk(mapperRoot)
                 .filter(path -> path.toString().endsWith(".java"))
@@ -40,47 +35,40 @@ class LayeringArchitectureTests {
     }
 
     @Test
-    void servicePackageContainsOnlyContractsAndImplementationClassesLiveUnderImpl() {
-        List<Class<?>> serviceClasses = List.of(
-                com.example.dataplatform.service.DingtalkMarkdownExportService.class,
-                com.example.dataplatform.service.export.WikiPathParser.class,
-                com.example.dataplatform.service.export.DingtalkWikiPathResolver.class,
-                com.example.dataplatform.service.export.DingtalkDocumentCollector.class,
-                com.example.dataplatform.service.export.DocxToMarkdownConverter.class,
-                com.example.dataplatform.service.export.LocalExportWriter.class,
-                com.example.dataplatform.service.export.DingtalkDocumentExportWorker.class,
-                com.example.dataplatform.service.export.DingtalkDocumentTaskScheduler.class
-        );
+    void serviceRootContainsOnlyApplicationContractsAndImplDirectory() throws Exception {
+        Path serviceRoot = Path.of("src/main/java/com/example/dataplatform/dingtalk/service");
 
-        List<String> violations = serviceClasses.stream()
-                .filter(type -> !type.isInterface())
-                .filter(type -> !Modifier.isAbstract(type.getModifiers()))
-                .filter(type -> !type.getPackageName().contains(".impl"))
-                .map(Class::getName)
+        List<String> unexpectedEntries = Files.list(serviceRoot)
+                .filter(path -> {
+                    String name = path.getFileName().toString();
+                    return Files.isDirectory(path) ? !"impl".equals(name) : !name.endsWith("Service.java");
+                })
+                .map(path -> serviceRoot.relativize(path).toString())
                 .toList();
 
-        assertThat(violations).isEmpty();
+        assertThat(unexpectedEntries).isEmpty();
     }
 
     @Test
-    void serviceContractsDoNotRegisterSpringBeans() {
-        List<Class<?>> serviceContracts = List.of(
-                com.example.dataplatform.service.DingtalkMarkdownExportService.class,
-                com.example.dataplatform.service.export.WikiPathParser.class,
-                com.example.dataplatform.service.export.DingtalkWikiPathResolver.class,
-                com.example.dataplatform.service.export.DingtalkDocumentCollector.class,
-                com.example.dataplatform.service.export.DocxToMarkdownConverter.class,
-                com.example.dataplatform.service.export.LocalExportWriter.class,
-                com.example.dataplatform.service.export.DingtalkDocumentExportWorker.class,
-                com.example.dataplatform.service.export.DingtalkDocumentTaskScheduler.class
+    void oldTopLevelTechnicalPackagesDoNotContainJavaFiles() throws Exception {
+        List<Path> oldTechnicalPackages = List.of(
+                Path.of("src/main/java/com/example/dataplatform/controller"),
+                Path.of("src/main/java/com/example/dataplatform/dto"),
+                Path.of("src/main/java/com/example/dataplatform/entity"),
+                Path.of("src/main/java/com/example/dataplatform/enums"),
+                Path.of("src/main/java/com/example/dataplatform/mapper"),
+                Path.of("src/main/java/com/example/dataplatform/util"),
+                Path.of("src/main/java/com/example/dataplatform/vo"),
+                Path.of("src/main/java/com/example/dataplatform/service/export"),
+                Path.of("src/main/java/com/example/dataplatform/service/dingtalk")
         );
 
-        List<String> violations = serviceContracts.stream()
-                .filter(type -> hasAnnotation(type, Service.class) || hasAnnotation(type, Component.class))
-                .map(Class::getName)
+        List<String> leftovers = oldTechnicalPackages.stream()
+                .filter(Files::exists)
+                .flatMap(path -> walkJavaFiles(path).stream())
                 .toList();
 
-        assertThat(violations).isEmpty();
+        assertThat(leftovers).isEmpty();
     }
 
     private static boolean contains(Path path, String pattern) {
@@ -95,7 +83,14 @@ class LayeringArchitectureTests {
         return fullyQualifiedName.substring(fullyQualifiedName.lastIndexOf('.') + 1);
     }
 
-    private static boolean hasAnnotation(Class<?> type, Class<? extends Annotation> annotationType) {
-        return type.isAnnotationPresent(annotationType);
+    private static List<String> walkJavaFiles(Path root) {
+        try {
+            return Files.walk(root)
+                    .filter(path -> path.toString().endsWith(".java"))
+                    .map(Path::toString)
+                    .toList();
+        } catch (Exception exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 }
