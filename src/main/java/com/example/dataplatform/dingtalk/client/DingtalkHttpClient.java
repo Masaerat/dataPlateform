@@ -10,12 +10,18 @@ import com.example.dataplatform.dingtalk.client.response.DingtalkNode;
 import com.example.dataplatform.dingtalk.client.response.DingtalkNodePage;
 import com.example.dataplatform.dingtalk.client.response.DingtalkWorkspace;
 import org.springframework.stereotype.Component;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,13 +30,19 @@ import java.util.Map;
 public class DingtalkHttpClient implements DingtalkClient {
     private final DingtalkExportProperties properties;
     private final RestClient restClient;
+    private final RestClient downloadRestClient;
     private String cachedAccessToken;
     private Instant tokenExpiresAt = Instant.EPOCH;
 
     public DingtalkHttpClient(DingtalkExportProperties properties) {
         this.properties = properties;
+        var requestFactory = requestFactory(properties);
         this.restClient = RestClient.builder()
                 .baseUrl("https://api.dingtalk.com")
+                .requestFactory(requestFactory)
+                .build();
+        this.downloadRestClient = RestClient.builder()
+                .requestFactory(requestFactory)
                 .build();
     }
 
@@ -65,7 +77,9 @@ public class DingtalkHttpClient implements DingtalkClient {
             nodes.add(new DingtalkNode(
                     readString(item, "nodeId", "dentryUuid", "id"),
                     readString(item, "name"),
-                    readString(item, "type")
+                    readString(item, "type"),
+                    readDateTime(item, "updatedAt", "modifiedTime", "gmtModified", "updateTime"),
+                    readString(item, "version", "revision", "docVersion")
             ));
         }
         return new DingtalkNodePage<>(nodes, readString(response, "nextToken"));
@@ -102,7 +116,7 @@ public class DingtalkHttpClient implements DingtalkClient {
     @Override
     public void downloadFile(String downloadUrl, Path targetFile) {
         try {
-            byte[] bytes = RestClient.create()
+            byte[] bytes = downloadRestClient
                     .get()
                     .uri(URI.create(downloadUrl))
                     .retrieve()
@@ -112,6 +126,15 @@ public class DingtalkHttpClient implements DingtalkClient {
         } catch (Exception exception) {
             throw new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, "Failed to download DingTalk export file: " + exception.getMessage());
         }
+    }
+
+    private JdkClientHttpRequestFactory requestFactory(DingtalkExportProperties properties) {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(Math.max(1, properties.getHttpConnectTimeoutSeconds())))
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofSeconds(Math.max(1, properties.getHttpReadTimeoutSeconds())));
+        return requestFactory;
     }
 
     private void ensureConfigured() {
@@ -179,5 +202,28 @@ public class DingtalkHttpClient implements DingtalkClient {
             }
         }
         return null;
+    }
+
+    private LocalDateTime readDateTime(Map<String, Object> source, String... keys) {
+        String value = readString(source, keys);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            if (value.matches("\\d+")) {
+                long epoch = Long.parseLong(value);
+                if (value.length() <= 10) {
+                    epoch *= 1000;
+                }
+                return LocalDateTime.ofInstant(Instant.ofEpochMilli(epoch), java.time.ZoneId.systemDefault());
+            }
+            return OffsetDateTime.parse(value).toLocalDateTime();
+        } catch (Exception ignored) {
+            try {
+                return LocalDateTime.parse(value, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            } catch (Exception exception) {
+                return null;
+            }
+        }
     }
 }

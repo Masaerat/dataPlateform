@@ -10,13 +10,22 @@ import java.util.concurrent.Executor;
 @Configuration
 @EnableConfigurationProperties(DingtalkExportProperties.class)
 public class DingtalkExportConfig {
-    @Bean(name = "dingtalkExportExecutor")
-    public Executor dingtalkExportExecutor(DingtalkExportProperties properties) {
+    @Bean(name = "dingtalkJobExecutor")
+    public Executor dingtalkJobExecutor(DingtalkExportProperties properties) {
+        return newExecutor(properties.getJobConcurrency(), "dingtalk-job-");
+    }
+
+    @Bean(name = "dingtalkDocumentExecutor")
+    public Executor dingtalkDocumentExecutor(DingtalkExportProperties properties) {
+        return newExecutor(properties.getExportConcurrency(), "dingtalk-document-");
+    }
+
+    private Executor newExecutor(int concurrency, String threadNamePrefix) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(properties.getExportConcurrency());
-        executor.setMaxPoolSize(properties.getExportConcurrency());
+        executor.setCorePoolSize(concurrency);
+        executor.setMaxPoolSize(concurrency);
         executor.setQueueCapacity(1000);
-        executor.setThreadNamePrefix("dingtalk-export-");
+        executor.setThreadNamePrefix(threadNamePrefix);
         executor.initialize();
         return executor;
     }
