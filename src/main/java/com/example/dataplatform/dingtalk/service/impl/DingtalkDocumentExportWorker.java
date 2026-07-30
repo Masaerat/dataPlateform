@@ -102,7 +102,7 @@ public class DingtalkDocumentExportWorker {
         document.setStartedAt(LocalDateTime.now());
         document.setMaxRetryCount(maxRetryCount);
         document.setRetryCount(document.getRetryCount() == null ? 0 : document.getRetryCount());
-        log.info("Started DingTalk document export, jobId={}, dentryUuid={}, docName={}, maxRetryCount={}",
+        log.debug("Started DingTalk document export, jobId={}, dentryUuid={}, docName={}, maxRetryCount={}",
                 document.getJobId(), document.getDentryUuid(), document.getDocName(), maxRetryCount);
         for (int attempt = 0; attempt <= maxRetryCount; attempt++) {
             try {
@@ -149,7 +149,7 @@ public class DingtalkDocumentExportWorker {
         document.setLocalPath(documentDirectory.toString());
         document.setStatus(DingtalkExportDocumentStatus.SUCCESS);
         document.setFinishedAt(LocalDateTime.now());
-        log.info("Finished DingTalk document export, jobId={}, dentryUuid={}, docName={}, localPath={}",
+        log.debug("Finished DingTalk document export, jobId={}, dentryUuid={}, docName={}, localPath={}",
                 document.getJobId(), document.getDentryUuid(), document.getDocName(), document.getLocalPath());
         return document;
     }
@@ -223,7 +223,7 @@ public class DingtalkDocumentExportWorker {
                     "Unsupported DingTalk file extension: " + extension + ". Current export API only supports adoc/axls and common downloadable formats.");
         }
         if (visitingDentryUuids.size() == 1 && directAttachmentFormat != null) {
-            log.info("Exporting DingTalk document as direct attachment, dentryUuid={}, docName={}, targetFormat={}",
+            log.debug("Exporting DingTalk document as direct attachment, dentryUuid={}, docName={}, targetFormat={}",
                     dentryUuid, docName, directAttachmentFormat);
             return exportTopLevelAttachment(operatorId, documentDirectory, docName, dentryUuid,
                     directAttachmentFormat, taskIdConsumer,

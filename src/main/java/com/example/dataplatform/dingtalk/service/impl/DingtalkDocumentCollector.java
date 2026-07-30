@@ -25,7 +25,7 @@ public class DingtalkDocumentCollector {
                 folder.nodeId(), folder.folderPath(), includeSubfolders);
         List<CollectedDingtalkDocument> documents = new ArrayList<>();
         collectUnder(operatorId, folder.nodeId(), folder.folderPath(), includeSubfolders, documents);
-        log.info("Collected DingTalk documents, rootNodeId={}, documentCount={}, includeSubfolders={}",
+        log.debug("Collected DingTalk documents, rootNodeId={}, documentCount={}, includeSubfolders={}",
                 folder.nodeId(), documents.size(), includeSubfolders);
         return documents;
     }
