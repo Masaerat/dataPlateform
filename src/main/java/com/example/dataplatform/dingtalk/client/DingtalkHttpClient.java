@@ -9,6 +9,7 @@ import com.example.dataplatform.dingtalk.client.response.DingtalkExportTaskResul
 import com.example.dataplatform.dingtalk.client.response.DingtalkNode;
 import com.example.dataplatform.dingtalk.client.response.DingtalkNodePage;
 import com.example.dataplatform.dingtalk.client.response.DingtalkWorkspace;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+@Slf4j
 @Component
 public class DingtalkHttpClient implements DingtalkClient {
     private final DingtalkExportProperties properties;
@@ -116,6 +118,8 @@ public class DingtalkHttpClient implements DingtalkClient {
     @Override
     public void downloadFile(String downloadUrl, Path targetFile) {
         try {
+            log.debug("Downloading DingTalk export file, host={}, targetFile={}",
+                    safeDownloadHost(downloadUrl), targetFile);
             byte[] bytes = downloadRestClient
                     .get()
                     .uri(URI.create(downloadUrl))
@@ -123,7 +127,11 @@ public class DingtalkHttpClient implements DingtalkClient {
                     .body(byte[].class);
             Files.createDirectories(targetFile.getParent());
             Files.write(targetFile, bytes == null ? new byte[0] : bytes);
+            log.debug("Downloaded DingTalk export file, host={}, targetFile={}, bytes={}",
+                    safeDownloadHost(downloadUrl), targetFile, bytes == null ? 0 : bytes.length);
         } catch (Exception exception) {
+            log.error("Failed to download DingTalk export file, host={}, targetFile={}, errorType={}, message={}",
+                    safeDownloadHost(downloadUrl), targetFile, exception.getClass().getSimpleName(), safeErrorMessage(exception));
             throw new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, "Failed to download DingTalk export file: " + exception.getMessage());
         }
     }
@@ -146,6 +154,7 @@ public class DingtalkHttpClient implements DingtalkClient {
 
     private String accessToken() {
         if (cachedAccessToken != null && Instant.now().isBefore(tokenExpiresAt.minusSeconds(60))) {
+            log.debug("Using cached DingTalk access token, expiresAt={}", tokenExpiresAt);
             return cachedAccessToken;
         }
         Map<String, Object> response = restClient.post()
@@ -157,24 +166,69 @@ public class DingtalkHttpClient implements DingtalkClient {
         Object expireIn = response == null ? null : response.get("expireIn");
         long seconds = expireIn instanceof Number number ? number.longValue() : 7200L;
         tokenExpiresAt = Instant.now().plusSeconds(seconds);
+        log.debug("Refreshed DingTalk access token, expiresAt={}", tokenExpiresAt);
         return cachedAccessToken;
     }
 
     private Map<String, Object> get(String uri) {
-        return restClient.get()
-                .uri(uri)
-                .header("x-acs-dingtalk-access-token", accessToken())
-                .retrieve()
-                .body(Map.class);
+        String api = safeApiName(uri);
+        try {
+            log.debug("Calling DingTalk API, method=GET, api={}", api);
+            Map<String, Object> response = restClient.get()
+                    .uri(uri)
+                    .header("x-acs-dingtalk-access-token", accessToken())
+                    .retrieve()
+                    .body(Map.class);
+            log.debug("DingTalk API call completed, method=GET, api={}, hasResponse={}", api, response != null);
+            return response;
+        } catch (Exception exception) {
+            log.error("DingTalk API call failed, method=GET, api={}, errorType={}, message={}",
+                    api, exception.getClass().getSimpleName(), safeErrorMessage(exception));
+            throw exception;
+        }
     }
 
     private Map<String, Object> post(String uri, Map<String, Object> body) {
-        return restClient.post()
-                .uri(uri)
-                .header("x-acs-dingtalk-access-token", accessToken())
-                .body(body)
-                .retrieve()
-                .body(Map.class);
+        String api = safeApiName(uri);
+        try {
+            log.debug("Calling DingTalk API, method=POST, api={}", api);
+            Map<String, Object> response = restClient.post()
+                    .uri(uri)
+                    .header("x-acs-dingtalk-access-token", accessToken())
+                    .body(body)
+                    .retrieve()
+                    .body(Map.class);
+            log.debug("DingTalk API call completed, method=POST, api={}, hasResponse={}", api, response != null);
+            return response;
+        } catch (Exception exception) {
+            log.error("DingTalk API call failed, method=POST, api={}, errorType={}, message={}",
+                    api, exception.getClass().getSimpleName(), safeErrorMessage(exception));
+            throw exception;
+        }
+    }
+
+    String safeApiName(String uri) {
+        if (uri == null || uri.isBlank()) {
+            return "unknown";
+        }
+        int queryIndex = uri.indexOf('?');
+        return queryIndex >= 0 ? uri.substring(0, queryIndex) : uri;
+    }
+
+    String safeDownloadHost(String downloadUrl) {
+        try {
+            return URI.create(downloadUrl).getHost();
+        } catch (Exception exception) {
+            return "invalid-url";
+        }
+    }
+
+    String safeErrorMessage(Exception exception) {
+        if (exception == null || exception.getMessage() == null) {
+            return null;
+        }
+        return exception.getMessage()
+                .replaceAll("https?://[^\\s\"']+", "<redacted-url>");
     }
 
     @SuppressWarnings("unchecked")

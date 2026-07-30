@@ -31,12 +31,7 @@ class DingtalkHttpClientTests {
         server.setExecutor(Executors.newSingleThreadExecutor());
         server.start();
         try {
-            DingtalkExportProperties properties = new DingtalkExportProperties();
-            properties.setAppKey("app-key");
-            properties.setAppSecret("app-secret");
-            properties.setHttpConnectTimeoutSeconds(1);
-            properties.setHttpReadTimeoutSeconds(1);
-            DingtalkHttpClient client = new DingtalkHttpClient(properties);
+            DingtalkHttpClient client = new DingtalkHttpClient(properties());
 
             String url = "http://localhost:" + server.getAddress().getPort() + "/slow";
             Path targetFile = Path.of(System.getProperty("java.io.tmpdir"), "dingtalk-slow-download.bin");
@@ -50,5 +45,42 @@ class DingtalkHttpClientTests {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void safeApiNameRemovesQueryString() {
+        DingtalkHttpClient client = new DingtalkHttpClient(properties());
+
+        assertThat(client.safeApiName("/v2.0/wiki/nodes?operatorId=user&nextToken=secret"))
+                .isEqualTo("/v2.0/wiki/nodes");
+    }
+
+    @Test
+    void safeDownloadHostReturnsOnlyHost() {
+        DingtalkHttpClient client = new DingtalkHttpClient(properties());
+
+        assertThat(client.safeDownloadHost("https://example.dingtalk.com/file?signature=secret"))
+                .isEqualTo("example.dingtalk.com");
+    }
+
+    @Test
+    void safeErrorMessageRedactsUrls() {
+        DingtalkHttpClient client = new DingtalkHttpClient(properties());
+
+        String message = client.safeErrorMessage(new RuntimeException(
+                "I/O error on GET request for \"https://example.dingtalk.com/file?signature=secret\": timeout"));
+
+        assertThat(message)
+                .doesNotContain("signature=secret")
+                .isEqualTo("I/O error on GET request for \"<redacted-url>\": timeout");
+    }
+
+    private DingtalkExportProperties properties() {
+        DingtalkExportProperties properties = new DingtalkExportProperties();
+        properties.setAppKey("app-key");
+        properties.setAppSecret("app-secret");
+        properties.setHttpConnectTimeoutSeconds(1);
+        properties.setHttpReadTimeoutSeconds(1);
+        return properties;
     }
 }
