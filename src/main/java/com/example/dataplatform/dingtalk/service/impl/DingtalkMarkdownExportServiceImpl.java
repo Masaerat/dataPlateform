@@ -21,6 +21,7 @@ import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResp
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
@@ -32,6 +33,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
+@Slf4j
 @Service
 public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExportService {
     private static final int DOCUMENT_INSERT_BATCH_SIZE = 500;
@@ -100,6 +102,8 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         job.setCreatedAt(now);
         job.setUpdatedAt(now);
         jobMapper.insert(job);
+        log.info("Created DingTalk markdown export job, jobId={}, wikiPath={}, workspaceName={}, includeSubfolders={}, outputDirectory={}",
+                jobId, request.getWikiPath(), parsed.workspaceName(), job.getIncludeSubfolders(), outputRoot);
 
         CompletableFuture.runAsync(() -> runJob(jobId), executor);
         return new DingtalkMarkdownExportCreateResponse(jobId, DingtalkExportJobStatus.PENDING);
@@ -111,6 +115,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         if (job == null) {
             throw new BusinessException(ErrorCode.EXPORT_JOB_NOT_FOUND, "Export job not found: " + jobId);
         }
+        log.debug("Loaded DingTalk markdown export job, jobId={}, status={}, totalDocs={}, exportedDocs={}, failedDocs={}, pendingDocs={}, runningDocs={}",
+                job.getJobId(), job.getStatus(), job.getTotalDocs(), job.getExportedDocs(), job.getFailedDocs(),
+                job.getPendingDocs(), job.getRunningDocs());
         DingtalkMarkdownExportJobResponse response = new DingtalkMarkdownExportJobResponse();
         response.setJobId(job.getJobId());
         response.setStatus(job.getStatus());
@@ -137,11 +144,23 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             job.setStartedAt(startedAt);
             job.setUpdatedAt(startedAt);
             jobMapper.updateStatusAndCounts(job);
+            log.info("Started DingTalk markdown export job, jobId={}, wikiPath={}, workspaceName={}, outputDirectory={}",
+                    job.getJobId(), job.getWikiPath(), job.getWorkspaceName(), job.getOutputDirectory());
 
             var parsed = pathParser.parse(job.getWikiPath());
+            log.debug("Parsed DingTalk wiki path for export job, jobId={}, workspaceName={}, folderPath={}",
+                    jobId, parsed.workspaceName(), parsed.folderPath());
             var folder = pathResolver.resolve(job.getOperatorId(), parsed);
             var collected = documentCollector.collect(job.getOperatorId(), folder, job.getIncludeSubfolders());
+            log.info("Collected DingTalk documents for export job, jobId={}, documentCount={}, includeSubfolders={}",
+                    jobId, collected.size(), job.getIncludeSubfolders());
             List<DingtalkDocumentExportPlan> plan = incrementalPlanner.createPlan(job.getWorkspaceName(), collected);
+            long pendingCount = plan.stream()
+                    .filter(documentPlan -> documentPlan.status() == DingtalkExportDocumentStatus.PENDING)
+                    .count();
+            long skippedCount = plan.size() - pendingCount;
+            log.info("Created DingTalk export plan, jobId={}, totalDocuments={}, pendingDocuments={}, skippedDocuments={}",
+                    jobId, plan.size(), pendingCount, skippedCount);
             LocalDateTime now = LocalDateTime.now();
             List<DingtalkExportDocument> documents = plan.stream()
                     .map(documentPlan -> toDocument(jobId, documentPlan, now))
@@ -166,6 +185,8 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             job.setFinishedAt(LocalDateTime.now());
             job.setUpdatedAt(LocalDateTime.now());
             jobMapper.updateStatusAndCounts(job);
+            log.error("Failed DingTalk markdown export job, jobId={}, wikiPath={}, message={}",
+                    jobId, job == null ? null : job.getWikiPath(), exception.getMessage(), exception);
         }
     }
 
@@ -173,6 +194,8 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         for (int start = 0; start < documents.size(); start += DOCUMENT_INSERT_BATCH_SIZE) {
             int end = Math.min(start + DOCUMENT_INSERT_BATCH_SIZE, documents.size());
             documentMapper.batchInsert(documents.subList(start, end));
+            log.debug("Inserted DingTalk export document batch, jobId={}, batchStart={}, batchEnd={}, batchSize={}",
+                    documents.get(start).getJobId(), start, end, end - start);
         }
     }
 
@@ -196,6 +219,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
 
     private void updateSyncStateForSuccessfulDocuments(DingtalkExportJob job) {
         LocalDateTime now = LocalDateTime.now();
+        int upserted = 0;
         for (DingtalkExportDocument document : documentMapper.findByJobId(job.getJobId())) {
             if (document.getStatus() != DingtalkExportDocumentStatus.SUCCESS) {
                 continue;
@@ -213,7 +237,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             state.setCreatedAt(now);
             state.setUpdatedAt(now);
             syncStateMapper.upsert(state);
+            upserted++;
         }
+        log.debug("Updated DingTalk document sync states, jobId={}, upsertedCount={}", job.getJobId(), upserted);
     }
 
     private void finishJob(DingtalkExportJob job) {
@@ -233,6 +259,8 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         job.setFinishedAt(LocalDateTime.now());
         job.setUpdatedAt(LocalDateTime.now());
         jobMapper.updateStatusAndCounts(job);
+        log.info("Finished DingTalk markdown export job, jobId={}, status={}, totalDocs={}, exportedDocs={}, failedDocs={}",
+                job.getJobId(), job.getStatus(), job.getTotalDocs(), job.getExportedDocs(), job.getFailedDocs());
     }
 
     private void failStaleActiveDocuments(DingtalkExportJob job) {
