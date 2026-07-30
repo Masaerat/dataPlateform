@@ -34,6 +34,7 @@ outputDirectory/
 - 顶层文档会先按文件扩展名判断导出类型，例如 Excel 直接导出为 `xlsx`，钉钉 AI 表格 `.axls` 也会导出为 `.xlsx`，不会先尝试 Markdown，并且文件直接放在文档目录下。
 - 根据远端更新时间/版本和本地文件存在情况跳过未变化文档。
 - 文档更新时覆盖原有本地导出内容，不再按 `jobId` 新建重复目录。
+- 导出链路具备 HTTP 超时、文档级超时、Job 级超时、有限重试和快速失败能力，避免单个文档让任务长期卡在 `RUNNING`。
 
 ## 代码分层
 
@@ -88,8 +89,9 @@ flowchart TD
 
     S --> T["更新 dingtalk_export_document"]
     T --> U["DingtalkExportProgressService 刷新 job 进度"]
-    K --> V["所有文档结束后汇总 job 状态"]
-    V --> W["成功文档更新 dingtalk_document_sync_state"]
+    K --> V["清理超时残留的活跃文档"]
+    V --> W["所有文档结束后汇总 job 状态"]
+    W --> X["成功文档更新 dingtalk_document_sync_state"]
 ```
 
 ## 对外 API
@@ -152,6 +154,7 @@ GET /api/dingtalk/markdown-exports/{jobId}
 - 创建 `dingtalk_export_job`。
 - 使用 `dingtalkJobExecutor` 异步执行后台任务。
 - 调用路径定位、文档收集、增量计划、文档任务落库和调度。
+- 调度结束后按 Job 超时时间清理仍停留在 `PENDING` 或 `RUNNING` 的文档任务。
 - 文档执行完成后汇总 job 状态。
 - 成功文档回写 `dingtalk_document_sync_state`。
 
@@ -203,6 +206,14 @@ folderPath = 后续路径段
 
 只查询当前 job 下 `PENDING` 文档，提交给 `dingtalkDocumentExecutor` 并发处理。每个文档进入 `RUNNING` 和终态后都会刷新一次进度。
 
+调度器对单文档执行包了一层超时保护：
+
+- 默认单文档超时时间为 `document-timeout-seconds=600`。
+- 文档执行超过超时时间后，文档状态会落为 `FAILED`。
+- 超时错误码为 `DINGTALK_EXPORT_TIMEOUT`。
+- 超时失败会立即刷新 job 进度，避免查询接口一直看到 `running_docs > 0`。
+- 如果底层 worker 后续才返回结果，调度器不会让迟到结果覆盖已经写入的超时终态。
+
 - `DingtalkExportProgressService`
 
 以 `dingtalk_export_document` 为事实来源，按 `status` 聚合数量后回写到 `dingtalk_export_job`：
@@ -235,6 +246,22 @@ folderPath = 后续路径段
 9. 写入 `README.md` 和 `manifest.json`。
 10. 更新文档状态为 `SUCCESS` 或 `FAILED`。
 
+Worker 的错误处理策略：
+
+- 默认最多重试 `export-max-retry-count=2` 次。
+- 重试延迟从 `retry-initial-delay-seconds=3` 秒开始，指数退避，最大不超过 `retry-max-delay-seconds=30` 秒。
+- 只重试临时性错误，例如下载超时、下载失败、连接异常、导出任务轮询超时等。
+- 不支持的导出格式、权限问题、资源不存在、明确的 `unsupported` / `invalidParameter` 错误不会重试。
+- `.able`、`.amind`、`.dlink` 这类当前钉钉导出 API 不支持的顶层文件会快速失败，不再提交导出任务。
+- 文档失败时会写入 `error_code`、`error_message`、`retry_count`、`max_retry_count` 和 `finished_at`。
+
+Markdown 内链接处理规则：
+
+- 指向钉钉文档的链接会优先作为引用文档递归导出到 `references/`，并把原链接改写为本地 `README.md`。
+- 指向普通文件的 HTTP 链接会下载到当前文档目录的 `attachments/`。
+- 如果钉钉文档链接无法按 Markdown 导出，但错误里提示“只能导出为某格式”，会按提示格式降级下载为附件。
+- `attachments/` 只用于 Markdown 内容里被引用的附件；顶层 Excel、PDF、压缩包等文件不会放进 `attachments/`，而是直接放在自己的文档目录下。
+
 ### 本地文件写入
 
 - `LocalExportWriter`
@@ -264,6 +291,11 @@ folderPath = 后续路径段
 - 提交导出任务。
 - 查询导出任务状态。
 - 下载导出文件。
+
+HTTP 客户端使用配置化超时：
+
+- `http-connect-timeout-seconds`：连接超时，默认 10 秒。
+- `http-read-timeout-seconds`：读取超时，默认 120 秒。
 
 节点元数据会兼容多个常见字段名读取更新时间和版本，例如 `updatedAt`、`modifiedTime`、`gmtModified`、`version`、`revision`。
 
@@ -336,6 +368,7 @@ PENDING -> RUNNING -> SUCCESS
 - 没有失败文档：`SUCCESS`。
 - 有成功也有失败：`PARTIAL_SUCCESS`。
 - 没有成功文档且存在失败：`FAILED`。
+- Job 收尾前会把超过 `job-timeout-seconds` 的活跃文档标记为失败，再重新统计最终状态。
 
 ### Document 状态
 
@@ -396,12 +429,27 @@ dingtalk:
     export-concurrency: ${DINGTALK_EXPORT_CONCURRENCY:3}
     export-poll-interval-seconds: ${DINGTALK_EXPORT_POLL_INTERVAL_SECONDS:2}
     export-poll-timeout-seconds: ${DINGTALK_EXPORT_POLL_TIMEOUT_SECONDS:300}
+    http-connect-timeout-seconds: ${DINGTALK_HTTP_CONNECT_TIMEOUT_SECONDS:10}
+    http-read-timeout-seconds: ${DINGTALK_HTTP_READ_TIMEOUT_SECONDS:120}
+    export-max-retry-count: ${DINGTALK_EXPORT_MAX_RETRY_COUNT:2}
+    retry-initial-delay-seconds: ${DINGTALK_RETRY_INITIAL_DELAY_SECONDS:3}
+    retry-max-delay-seconds: ${DINGTALK_RETRY_MAX_DELAY_SECONDS:30}
+    document-timeout-seconds: ${DINGTALK_DOCUMENT_TIMEOUT_SECONDS:600}
+    job-timeout-seconds: ${DINGTALK_JOB_TIMEOUT_SECONDS:7200}
 ```
 
 线程池：
 
 - `dingtalkJobExecutor`：导出任务编排线程池。
 - `dingtalkDocumentExecutor`：单文档导出线程池。
+
+可靠性相关配置：
+
+- `export-poll-timeout-seconds`：单个钉钉远程导出任务轮询等待上限。
+- `http-connect-timeout-seconds` / `http-read-timeout-seconds`：真实 HTTP 请求的连接和读取上限。
+- `document-timeout-seconds`：本地单文档任务整体执行上限。
+- `job-timeout-seconds`：Job 收尾时判断活跃文档是否已经过期的阈值。
+- `export-max-retry-count`、`retry-initial-delay-seconds`、`retry-max-delay-seconds`：单文档导出重试次数和退避时间。
 
 ## Flyway 迁移
 
@@ -434,6 +482,11 @@ dingtalk:
 - 文档任务分批落库。
 - 执行器拆分。
 - 实时进度统计。
+- HTTP 下载超时。
+- 单文档执行超时。
+- Job 超时残留任务清理。
+- 临时性错误重试。
+- 不支持类型快速失败。
 - 增量同步判断。
 - 本地已存在文件跳过和原地覆盖。
 - Markdown 图片本地化。
