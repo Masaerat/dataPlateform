@@ -1,6 +1,13 @@
 package com.example.dataplatform.dingtalk.client.response;
 
-public record DingtalkNode(String nodeId, String name, String type) {
+import java.time.LocalDateTime;
+
+public record DingtalkNode(String nodeId, String name, String type,
+                           LocalDateTime remoteUpdatedAt, String remoteVersion) {
+    public DingtalkNode(String nodeId, String name, String type) {
+        this(nodeId, name, type, null, null);
+    }
+
     public boolean isFolder() {
         return "FOLDER".equalsIgnoreCase(type);
     }

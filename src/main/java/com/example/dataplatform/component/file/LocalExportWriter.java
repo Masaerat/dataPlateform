@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -22,10 +23,26 @@ public class LocalExportWriter {
         return current.normalize();
     }
 
+    public void prepareDocumentDirectory(Path documentDirectory) {
+        try {
+            Files.createDirectories(documentDirectory);
+            deleteIfExists(documentDirectory.resolve("README.md"));
+            deleteIfExists(documentDirectory.resolve("manifest.json"));
+            deleteIfExists(documentDirectory.resolve("assets"));
+            deleteIfExists(documentDirectory.resolve("attachments"));
+            deleteIfExists(documentDirectory.resolve("references"));
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.LOCAL_OUTPUT_WRITE_FAILED,
+                    "Failed to prepare local export directory: " + exception.getMessage());
+        }
+    }
     
     public void writeDocument(Path documentDirectory, String docName, String dentryUuid, MarkdownConversionResult result) {
         try {
-            Files.createDirectories(documentDirectory.resolve("assets"));
+            Files.createDirectories(documentDirectory);
+            if (result.imagesExtracted() > 0) {
+                Files.createDirectories(documentDirectory.resolve("assets"));
+            }
             Files.writeString(documentDirectory.resolve("README.md"), result.markdown());
             String manifest = """
                     {
@@ -42,6 +59,22 @@ public class LocalExportWriter {
         } catch (Exception exception) {
             throw new BusinessException(ErrorCode.LOCAL_OUTPUT_WRITE_FAILED, "Failed to write local export files: " + exception.getMessage());
         }
+    }
+
+    private void deleteIfExists(Path path) throws Exception {
+        if (!Files.exists(path)) {
+            return;
+        }
+        if (Files.isDirectory(path)) {
+            try (var stream = Files.walk(path)) {
+                List<Path> paths = stream.sorted(Comparator.reverseOrder()).toList();
+                for (Path item : paths) {
+                    Files.deleteIfExists(item);
+                }
+            }
+            return;
+        }
+        Files.deleteIfExists(path);
     }
 
     private String escapeJson(String value) {

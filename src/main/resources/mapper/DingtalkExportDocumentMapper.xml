@@ -10,6 +10,8 @@
         <result column="doc_name" property="docName"/>
         <result column="source_path_json" property="sourcePathJson"/>
         <result column="local_path" property="localPath"/>
+        <result column="remote_updated_at" property="remoteUpdatedAt"/>
+        <result column="remote_version" property="remoteVersion"/>
         <result column="status" property="status" javaType="com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus"/>
         <result column="retry_count" property="retryCount"/>
         <result column="max_retry_count" property="maxRetryCount"/>
@@ -24,14 +26,15 @@
 
     <insert id="batchInsert">
         INSERT INTO dingtalk_export_document (
-            job_id, dentry_uuid, doc_name, source_path_json, local_path, status,
+            job_id, dentry_uuid, doc_name, source_path_json, local_path, remote_updated_at, remote_version, status,
             retry_count, max_retry_count, dingtalk_task_id, error_code, error_message,
             started_at, finished_at, created_at, updated_at
         ) VALUES
         <foreach collection="documents" item="document" separator=",">
             (
                 #{document.jobId}, #{document.dentryUuid}, #{document.docName},
-                #{document.sourcePathJson}, #{document.localPath}, #{document.status},
+                #{document.sourcePathJson}, #{document.localPath}, #{document.remoteUpdatedAt},
+                #{document.remoteVersion}, #{document.status},
                 #{document.retryCount}, #{document.maxRetryCount}, #{document.dingtalkTaskId},
                 #{document.errorCode}, #{document.errorMessage}, #{document.startedAt},
                 #{document.finishedAt}, #{document.createdAt}, #{document.updatedAt}
@@ -54,9 +57,27 @@
         ORDER BY id
     </select>
 
+    <select id="countByJobIdGroupByStatus" resultType="com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentStatusCount">
+        SELECT status, COUNT(*) AS count
+        FROM dingtalk_export_document
+        WHERE job_id = #{jobId}
+        GROUP BY status
+    </select>
+
+    <select id="findActiveDocumentsStartedBefore" resultMap="DocumentResultMap">
+        SELECT *
+        FROM dingtalk_export_document
+        WHERE job_id = #{jobId}
+          AND status IN ('PENDING', 'RUNNING')
+          AND COALESCE(started_at, updated_at, created_at) &lt; #{deadline}
+        ORDER BY id
+    </select>
+
     <update id="updateProgress" parameterType="com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument">
         UPDATE dingtalk_export_document
         SET local_path = #{localPath},
+            remote_updated_at = #{remoteUpdatedAt},
+            remote_version = #{remoteVersion},
             status = #{status},
             retry_count = #{retryCount},
             max_retry_count = #{maxRetryCount},

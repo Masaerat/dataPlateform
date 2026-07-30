@@ -13,6 +13,8 @@ public class DingtalkExportDocument {
     private String docName;
     private String sourcePathJson;
     private String localPath;
+    private LocalDateTime remoteUpdatedAt;
+    private String remoteVersion;
     private DingtalkExportDocumentStatus status;
     private Integer retryCount;
     private Integer maxRetryCount;

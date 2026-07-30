@@ -33,7 +33,13 @@ public class DingtalkDocumentCollector {
                 List<String> nodePath = new ArrayList<>(currentPath);
                 nodePath.add(node.name());
                 if (node.isFile()) {
-                    documents.add(new CollectedDingtalkDocument(node.nodeId(), node.name(), nodePath));
+                    documents.add(new CollectedDingtalkDocument(
+                            node.nodeId(),
+                            node.name(),
+                            nodePath,
+                            node.remoteUpdatedAt(),
+                            node.remoteVersion()
+                    ));
                 } else if (node.isFolder() && includeSubfolders) {
                     collectUnder(operatorId, node.nodeId(), nodePath, true, documents);
                 }

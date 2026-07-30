@@ -2,9 +2,11 @@ package com.example.dataplatform.dingtalk.mapper;
 
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentStatusCount;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
@@ -15,6 +17,11 @@ public interface DingtalkExportDocumentMapper {
 
     List<DingtalkExportDocument> findByJobIdAndStatus(@Param("jobId") String jobId,
                                                       @Param("status") DingtalkExportDocumentStatus status);
+
+    List<DingtalkDocumentStatusCount> countByJobIdGroupByStatus(String jobId);
+
+    List<DingtalkExportDocument> findActiveDocumentsStartedBefore(@Param("jobId") String jobId,
+                                                                  @Param("deadline") LocalDateTime deadline);
 
     int updateProgress(DingtalkExportDocument document);
 }

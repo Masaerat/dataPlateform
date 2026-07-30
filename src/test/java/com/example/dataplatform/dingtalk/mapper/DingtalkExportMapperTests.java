@@ -58,4 +58,82 @@ class DingtalkExportMapperTests {
         assertThat(documentMapper.batchInsert(List.of(document))).isEqualTo(1);
         assertThat(documentMapper.findByJobIdAndStatus("exp_mapper_001", DingtalkExportDocumentStatus.PENDING)).hasSize(1);
     }
+
+    @Test
+    void countsDocumentsGroupedByStatus() {
+        LocalDateTime now = LocalDateTime.now();
+        DingtalkExportJob job = newJob("exp_mapper_counts", now);
+        assertThat(jobMapper.insert(job)).isEqualTo(1);
+
+        assertThat(documentMapper.batchInsert(List.of(
+                newDocument("exp_mapper_counts", "doc-pending-1", DingtalkExportDocumentStatus.PENDING, now),
+                newDocument("exp_mapper_counts", "doc-pending-2", DingtalkExportDocumentStatus.PENDING, now),
+                newDocument("exp_mapper_counts", "doc-running", DingtalkExportDocumentStatus.RUNNING, now),
+                newDocument("exp_mapper_counts", "doc-success", DingtalkExportDocumentStatus.SUCCESS, now),
+                newDocument("exp_mapper_counts", "doc-failed", DingtalkExportDocumentStatus.FAILED, now)
+        ))).isEqualTo(5);
+
+        assertThat(documentMapper.countByJobIdGroupByStatus("exp_mapper_counts"))
+                .extracting(count -> count.getStatus().name() + ":" + count.getCount())
+                .containsExactlyInAnyOrder("PENDING:2", "RUNNING:1", "SUCCESS:1", "FAILED:1");
+    }
+
+    @Test
+    void findsActiveDocumentsStartedBeforeDeadline() {
+        LocalDateTime now = LocalDateTime.now();
+        DingtalkExportJob job = newJob("exp_mapper_stale", now);
+        assertThat(jobMapper.insert(job)).isEqualTo(1);
+
+        DingtalkExportDocument oldRunning = newDocument("exp_mapper_stale", "doc-old-running",
+                DingtalkExportDocumentStatus.RUNNING, now.minusHours(3));
+        oldRunning.setStartedAt(now.minusHours(3));
+        DingtalkExportDocument freshRunning = newDocument("exp_mapper_stale", "doc-fresh-running",
+                DingtalkExportDocumentStatus.RUNNING, now);
+        freshRunning.setStartedAt(now.minusMinutes(1));
+        DingtalkExportDocument oldPending = newDocument("exp_mapper_stale", "doc-old-pending",
+                DingtalkExportDocumentStatus.PENDING, now.minusHours(3));
+        DingtalkExportDocument oldSuccess = newDocument("exp_mapper_stale", "doc-old-success",
+                DingtalkExportDocumentStatus.SUCCESS, now.minusHours(3));
+
+        assertThat(documentMapper.batchInsert(List.of(oldRunning, freshRunning, oldPending, oldSuccess))).isEqualTo(4);
+
+        assertThat(documentMapper.findActiveDocumentsStartedBefore("exp_mapper_stale", now.minusHours(1)))
+                .extracting(DingtalkExportDocument::getDentryUuid)
+                .containsExactlyInAnyOrder("doc-old-running", "doc-old-pending");
+    }
+
+    private DingtalkExportJob newJob(String jobId, LocalDateTime now) {
+        DingtalkExportJob job = new DingtalkExportJob();
+        job.setJobId(jobId);
+        job.setOperatorId("operator-1");
+        job.setWikiPath("workspace/folder");
+        job.setWorkspaceName("workspace");
+        job.setFolderPathJson("[\"folder\"]");
+        job.setIncludeSubfolders(true);
+        job.setOutputDirectory("E:/exports/dingtalk/" + jobId);
+        job.setStatus(DingtalkExportJobStatus.PENDING);
+        job.setTotalDocs(0);
+        job.setExportedDocs(0);
+        job.setFailedDocs(0);
+        job.setPendingDocs(0);
+        job.setRunningDocs(0);
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+        return job;
+    }
+
+    private DingtalkExportDocument newDocument(String jobId, String dentryUuid,
+                                               DingtalkExportDocumentStatus status, LocalDateTime now) {
+        DingtalkExportDocument document = new DingtalkExportDocument();
+        document.setJobId(jobId);
+        document.setDentryUuid(dentryUuid);
+        document.setDocName(dentryUuid);
+        document.setSourcePathJson("[\"" + dentryUuid + "\"]");
+        document.setStatus(status);
+        document.setRetryCount(0);
+        document.setMaxRetryCount(0);
+        document.setCreatedAt(now);
+        document.setUpdatedAt(now);
+        return document;
+    }
 }

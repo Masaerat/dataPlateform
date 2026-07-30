@@ -25,6 +25,6 @@ public final class SafePathUtil {
         if (!requested.isAbsolute() || requested.toString().contains("..")) {
             throw new BusinessException(ErrorCode.LOCAL_OUTPUT_PATH_INVALID, "outputDirectory must be an absolute local path");
         }
-        return requested.resolve(sanitizeName(jobId)).normalize();
+        return requested;
     }
 }

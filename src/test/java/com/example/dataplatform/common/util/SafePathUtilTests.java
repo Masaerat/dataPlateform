@@ -19,7 +19,8 @@ class SafePathUtilTests {
     void resolvesOutputRootUnderRequestedDirectory() {
         Path outputRoot = SafePathUtil.resolveOutputRoot("E:/exports/dingtalk", "exp_001");
 
-        assertThat(outputRoot.toString().replace('\\', '/')).endsWith("E:/exports/dingtalk/exp_001");
+        assertThat(outputRoot.toString().replace('\\', '/')).endsWith("E:/exports/dingtalk");
+        assertThat(outputRoot.toString().replace('\\', '/')).doesNotEndWith("/exp_001");
     }
 
     @Test

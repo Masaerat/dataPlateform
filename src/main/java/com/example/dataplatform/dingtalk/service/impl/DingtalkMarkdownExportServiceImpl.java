@@ -6,12 +6,15 @@ import com.example.dataplatform.config.DingtalkExportProperties;
 import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportJob;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState;
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportJobStatus;
 import com.example.dataplatform.dingtalk.mapper.DingtalkExportDocumentMapper;
 import com.example.dataplatform.dingtalk.mapper.DingtalkExportJobMapper;
+import com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper;
 import com.example.dataplatform.dingtalk.service.DingtalkMarkdownExportService;
 import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
+import com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan;
 import com.example.dataplatform.common.util.SafePathUtil;
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportCreateResponse;
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResponse;
@@ -31,6 +34,7 @@ import java.util.concurrent.Executor;
 
 @Service
 public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExportService {
+    private static final int DOCUMENT_INSERT_BATCH_SIZE = 500;
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {
     };
 
@@ -40,6 +44,8 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
     private final DingtalkWikiPathResolver pathResolver;
     private final DingtalkDocumentCollector documentCollector;
     private final DingtalkDocumentTaskScheduler taskScheduler;
+    private final DingtalkDocumentIncrementalPlanner incrementalPlanner;
+    private final DingtalkDocumentSyncStateMapper syncStateMapper;
     private final Executor executor;
     private final ObjectMapper objectMapper;
     private final DingtalkExportProperties properties;
@@ -50,7 +56,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
                                              DingtalkWikiPathResolver pathResolver,
                                              DingtalkDocumentCollector documentCollector,
                                              DingtalkDocumentTaskScheduler taskScheduler,
-                                             @Qualifier("dingtalkExportExecutor") Executor executor,
+                                             DingtalkDocumentIncrementalPlanner incrementalPlanner,
+                                             DingtalkDocumentSyncStateMapper syncStateMapper,
+                                             @Qualifier("dingtalkJobExecutor") Executor executor,
                                              ObjectMapper objectMapper,
                                              DingtalkExportProperties properties) {
         this.jobMapper = jobMapper;
@@ -59,6 +67,8 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         this.pathResolver = pathResolver;
         this.documentCollector = documentCollector;
         this.taskScheduler = taskScheduler;
+        this.incrementalPlanner = incrementalPlanner;
+        this.syncStateMapper = syncStateMapper;
         this.executor = executor;
         this.objectMapper = objectMapper;
         this.properties = properties;
@@ -131,21 +141,24 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             var parsed = pathParser.parse(job.getWikiPath());
             var folder = pathResolver.resolve(job.getOperatorId(), parsed);
             var collected = documentCollector.collect(job.getOperatorId(), folder, job.getIncludeSubfolders());
+            List<DingtalkDocumentExportPlan> plan = incrementalPlanner.createPlan(job.getWorkspaceName(), collected);
             LocalDateTime now = LocalDateTime.now();
-            List<DingtalkExportDocument> documents = collected.stream()
-                    .map(document -> toPendingDocument(jobId, document, now))
+            List<DingtalkExportDocument> documents = plan.stream()
+                    .map(documentPlan -> toDocument(jobId, documentPlan, now))
                     .toList();
-            if (!documents.isEmpty()) {
-                documentMapper.batchInsert(documents);
-            }
+            insertDocumentsInBatches(documents);
 
             job.setTotalDocs(documents.size());
-            job.setPendingDocs(documents.size());
+            job.setPendingDocs((int) documents.stream()
+                    .filter(document -> document.getStatus() == DingtalkExportDocumentStatus.PENDING)
+                    .count());
             job.setMessage("Documents collected");
             job.setUpdatedAt(LocalDateTime.now());
             jobMapper.updateStatusAndCounts(job);
 
             taskScheduler.process(job.getOperatorId(), jobId, Path.of(job.getOutputDirectory()));
+            failStaleActiveDocuments(job);
+            updateSyncStateForSuccessfulDocuments(job);
             finishJob(job);
         } catch (Exception exception) {
             job.setStatus(DingtalkExportJobStatus.FAILED);
@@ -156,19 +169,51 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         }
     }
 
-    private DingtalkExportDocument toPendingDocument(String jobId, CollectedDingtalkDocument collectedDocument,
-                                                    LocalDateTime now) {
+    private void insertDocumentsInBatches(List<DingtalkExportDocument> documents) {
+        for (int start = 0; start < documents.size(); start += DOCUMENT_INSERT_BATCH_SIZE) {
+            int end = Math.min(start + DOCUMENT_INSERT_BATCH_SIZE, documents.size());
+            documentMapper.batchInsert(documents.subList(start, end));
+        }
+    }
+
+    private DingtalkExportDocument toDocument(String jobId, DingtalkDocumentExportPlan plan, LocalDateTime now) {
+        CollectedDingtalkDocument collectedDocument = plan.document();
         DingtalkExportDocument document = new DingtalkExportDocument();
         document.setJobId(jobId);
         document.setDentryUuid(collectedDocument.dentryUuid());
         document.setDocName(collectedDocument.name());
         document.setSourcePathJson(toJsonArray(collectedDocument.sourcePath()));
-        document.setStatus(DingtalkExportDocumentStatus.PENDING);
+        document.setRemoteUpdatedAt(collectedDocument.remoteUpdatedAt());
+        document.setRemoteVersion(collectedDocument.remoteVersion());
+        document.setLocalPath(plan.localPath());
+        document.setStatus(plan.status());
         document.setRetryCount(0);
         document.setMaxRetryCount(0);
         document.setCreatedAt(now);
         document.setUpdatedAt(now);
         return document;
+    }
+
+    private void updateSyncStateForSuccessfulDocuments(DingtalkExportJob job) {
+        LocalDateTime now = LocalDateTime.now();
+        for (DingtalkExportDocument document : documentMapper.findByJobId(job.getJobId())) {
+            if (document.getStatus() != DingtalkExportDocumentStatus.SUCCESS) {
+                continue;
+            }
+            DingtalkDocumentSyncState state = new DingtalkDocumentSyncState();
+            state.setWorkspaceName(job.getWorkspaceName());
+            state.setDentryUuid(document.getDentryUuid());
+            state.setDocName(document.getDocName());
+            state.setSourcePathJson(document.getSourcePathJson());
+            state.setRemoteUpdatedAt(document.getRemoteUpdatedAt());
+            state.setRemoteVersion(document.getRemoteVersion());
+            state.setLocalPath(document.getLocalPath());
+            state.setLastSuccessJobId(job.getJobId());
+            state.setLastExportedAt(now);
+            state.setCreatedAt(now);
+            state.setUpdatedAt(now);
+            syncStateMapper.upsert(state);
+        }
     }
 
     private void finishJob(DingtalkExportJob job) {
@@ -188,6 +233,19 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         job.setFinishedAt(LocalDateTime.now());
         job.setUpdatedAt(LocalDateTime.now());
         jobMapper.updateStatusAndCounts(job);
+    }
+
+    private void failStaleActiveDocuments(DingtalkExportJob job) {
+        LocalDateTime deadline = LocalDateTime.now().minusSeconds(properties.getJobTimeoutSeconds());
+        for (DingtalkExportDocument document : documentMapper.findActiveDocumentsStartedBefore(job.getJobId(), deadline)) {
+            LocalDateTime now = LocalDateTime.now();
+            document.setStatus(DingtalkExportDocumentStatus.FAILED);
+            document.setErrorCode(ErrorCode.DINGTALK_EXPORT_TIMEOUT.name());
+            document.setErrorMessage("Export job timed out after " + properties.getJobTimeoutSeconds() + " seconds");
+            document.setFinishedAt(now);
+            document.setUpdatedAt(now);
+            documentMapper.updateProgress(document);
+        }
     }
 
     private DingtalkExportJobStatus finalStatus(int success, int failed) {

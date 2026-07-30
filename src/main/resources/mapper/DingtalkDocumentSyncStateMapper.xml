@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper">
+    <resultMap id="SyncStateResultMap" type="com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState">
+        <id column="id" property="id"/>
+        <result column="workspace_name" property="workspaceName"/>
+        <result column="dentry_uuid" property="dentryUuid"/>
+        <result column="doc_name" property="docName"/>
+        <result column="source_path_json" property="sourcePathJson"/>
+        <result column="remote_updated_at" property="remoteUpdatedAt"/>
+        <result column="remote_version" property="remoteVersion"/>
+        <result column="content_hash" property="contentHash"/>
+        <result column="local_path" property="localPath"/>
+        <result column="last_success_job_id" property="lastSuccessJobId"/>
+        <result column="last_exported_at" property="lastExportedAt"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <select id="findByWorkspaceAndDentryUuid" resultMap="SyncStateResultMap">
+        SELECT *
+        FROM dingtalk_document_sync_state
+        WHERE workspace_name = #{workspaceName}
+          AND dentry_uuid = #{dentryUuid}
+    </select>
+
+    <insert id="insert" parameterType="com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState">
+        INSERT INTO dingtalk_document_sync_state (
+            workspace_name, dentry_uuid, doc_name, source_path_json, remote_updated_at,
+            remote_version, content_hash, local_path, last_success_job_id, last_exported_at,
+            created_at, updated_at
+        ) VALUES (
+            #{workspaceName}, #{dentryUuid}, #{docName}, #{sourcePathJson}, #{remoteUpdatedAt},
+            #{remoteVersion}, #{contentHash}, #{localPath}, #{lastSuccessJobId}, #{lastExportedAt},
+            #{createdAt}, #{updatedAt}
+        )
+    </insert>
+
+    <update id="updateByWorkspaceAndDentryUuid" parameterType="com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState">
+        UPDATE dingtalk_document_sync_state
+        SET doc_name = #{docName},
+            source_path_json = #{sourcePathJson},
+            remote_updated_at = #{remoteUpdatedAt},
+            remote_version = #{remoteVersion},
+            content_hash = #{contentHash},
+            local_path = #{localPath},
+            last_success_job_id = #{lastSuccessJobId},
+            last_exported_at = #{lastExportedAt},
+            updated_at = #{updatedAt}
+        WHERE workspace_name = #{workspaceName}
+          AND dentry_uuid = #{dentryUuid}
+    </update>
+</mapper>
