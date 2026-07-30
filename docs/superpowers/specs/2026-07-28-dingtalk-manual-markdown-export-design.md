@@ -361,7 +361,7 @@ GET /api/dingtalk/markdown-exports/{jobId}
   "wikiPath": "软件部_AI应用/AI应用/06_项目管理/AI代码审查平台/版本资料/V1.4",
   "workspaceName": "软件部_AI应用",
   "folderPath": ["AI应用", "06_项目管理", "AI代码审查平台", "版本资料", "V1.4"],
-  "outputDirectory": "E:/exports/dingtalk/exp_20260728_001",
+  "outputDirectory": "E:/exports/dingtalk",
   "totalDocs": 3,
   "exportedDocs": 3,
   "failedDocs": 0,
@@ -407,23 +407,21 @@ outputDirectory = E:/exports/dingtalk
 
 ```text
 E:/exports/dingtalk/
-  exp_20260728_001/
-    软件部_AI应用/
-      AI应用/
-        06_项目管理/
-          AI代码审查平台/
-            版本资料/
-              V1.4/
-                manifest.json
-                文档A/
-                  README.md
-                  manifest.json
-                  assets/
-                    image-01.png
-                文档B/
-                  README.md
-                  manifest.json
-                  assets/
+  AI应用/
+    06_项目管理/
+      AI代码审查平台/
+        版本资料/
+          V1.4/
+            manifest.json
+            文档A/
+              README.md
+              manifest.json
+              assets/
+                image-01.png
+            文档B/
+              README.md
+              manifest.json
+              assets/
 ```
 
 如果名称包含非法路径字符，写入器应替换为安全字符，并在 manifest 中记录原始钉钉名称。
@@ -506,7 +504,17 @@ EXPORT_JOB_NOT_FOUND
 
 文档收集完成后的单文档失败，不应中断整个任务。失败文档需要记录错误信息；只要至少一个文档成功，最终任务状态就是 `PARTIAL_SUCCESS`。
 
-第一版文档任务失败后可以只记录失败，不自动重试。表结构保留 `retry_count` 和 `max_retry_count`，后续可以在不改核心模型的情况下增加自动重试和手动重试。
+文档任务不能无限停留在 `RUNNING`。导出链路需要采用分层超时、有限重试和快速失败策略：
+
+- HTTP 连接超时默认 `10s`，HTTP 读取超时默认 `120s`，覆盖钉钉 OpenAPI 请求、导出文件下载和 Markdown 内附件下载。
+- 钉钉导出任务轮询超时默认 `300s`，超过后该文档以 `DINGTALK_EXPORT_TIMEOUT` 失败。
+- 单文档总耗时超时默认 `600s`，超过后该文档以 `DINGTALK_EXPORT_TIMEOUT` 失败，并允许作业继续收口。
+- Job 总耗时超时默认 `7200s`，超过后遗留的 `PENDING`/`RUNNING` 文档统一标记失败，Job 进入 `PARTIAL_SUCCESS` 或 `FAILED`。
+- 可恢复错误自动重试，默认最多 `2` 次；重试间隔使用指数退避，默认初始 `3s`，最大 `30s`，并加入轻微抖动。
+- 可恢复错误包括 HTTP 连接失败、读取超时、5xx、钉钉临时错误、限流和下载文件为空。
+- 不可恢复错误快速失败，不重试，包括参数错误、权限不足、文档不存在、`invalidParameter.exportFormat.unsupported`，以及当前导出接口不支持的 `.able`、`.amind`、`.dlink`。
+
+每次文档进入 `RUNNING` 后要立即落库；每次拿到钉钉 `taskId` 后也要立即落库，避免卡住时只有内存态。最终失败必须记录 `retry_count`、`max_retry_count`、`error_code`、`error_message` 和 `finished_at`。
 
 ## 配置
 
@@ -530,7 +538,8 @@ DINGTALK_TEMP_DIRECTORY
 - 必须拒绝 `../` 这类相对路径穿越输入。
 - 文档名和文件夹名写入本地前必须做非法字符清理。
 - 后端进程只能写入规范化后的请求输出目录下。
-- 不允许静默覆盖已有文件。如果目标任务输出目录已存在，应创建唯一任务子目录或明确失败。第一版采用在 `outputDirectory` 下创建唯一任务子目录的方式。
+- 同一个导出目录下的同一批文档应落到同一棵稳定目录树里，不再按 `jobId` 创建任务子目录。
+- 本地覆盖只允许覆盖导出器自己生成的文件和目录，不能清空整个用户指定输出目录。
 
 ## 测试计划
 
@@ -601,7 +610,65 @@ DOCX 转 Markdown 必须放在独立接口后面，方便后续增强转换质�
 - 导出任务和文档任务分离。
 - 第一版使用本地线程池执行文档任务。
 - 输出形式为展开后的本地 Markdown 目录，不是 zip。
-- 在调用方提供的 `outputDirectory` 下创建唯一任务子目录。
+- 直接使用调用方提供的 `outputDirectory` 作为稳定输出根目录，`jobId` 只用于任务追踪，不参与本地路径。
 - 钉钉源导出格式只使用 DOCX。
 - 默认文档导出并发数为 `3`。
-- 第一版不自动重试失败文档，只记录重试字段并预留能力。
+- 文档任务支持有限自动重试；不可恢复错误快速失败；任何 HTTP、文档或 Job 超时都必须落为失败终态，不能让服务一直卡住。
+## 2026-07-29 架构补充：执行器拆分与实时进度统计
+
+本次增量优化保持单机异步导出模型不变，但把执行资源拆成两个本地执行器：
+
+- `dingtalkJobExecutor` 只负责导出作业编排，也就是创建后台 job 后执行路径解析、文档发现、文档任务落库和最终汇总。
+- `dingtalkDocumentExecutor` 只负责单文档导出任务，也就是 DOCX 导出、下载、转换和本地写入。
+
+这样可以避免多个导出作业占满同一个线程池后，又等待同池里的文档任务执行，导致文档任务无法及时获得线程。第一版新增 `DINGTALK_JOB_CONCURRENCY=2` 作为作业编排并发默认值，原有 `DINGTALK_EXPORT_CONCURRENCY=3` 继续表示文档导出并发。
+
+实时进度统计以 `dingtalk_export_document` 为事实来源。每次文档任务状态发生变化后，调度层都要触发一次进度刷新：先按 `job_id` 对文档状态 `GROUP BY status` 聚合，再更新 `dingtalk_export_job` 的 `pending_docs`、`running_docs`、`exported_docs`、`failed_docs` 和 `total_docs`。最终任务状态仍由作业编排层在所有文档任务结束后判断并写入 `SUCCESS`、`PARTIAL_SUCCESS` 或 `FAILED`。
+
+本次测试要求补充：
+
+- 配置测试确认 `dingtalkJobExecutor` 与 `dingtalkDocumentExecutor` 是两个不同 bean，且分别读取 `jobConcurrency` 和 `exportConcurrency`。
+- Mapper 测试确认可以按文档状态聚合计数。
+- 进度刷新服务测试确认 job 计数字段来自文档状态聚合。
+- 文档任务调度测试确认文档进入 `RUNNING` 和进入终态后都会刷新作业进度。
+
+## 2026-07-29 容量补充：文档任务分批落库
+
+单次导出发现大量文档时，文档任务落库不得再生成一条包含全部文档的超大 `INSERT`。实现应按固定小批次插入 `dingtalk_export_document`，当前默认批次为 500 条。
+
+分批落库只改变数据库写入方式，不改变业务语义：
+
+- 文档发现结果仍然先形成完整集合。
+- `total_docs` 和 `pending_docs` 仍然按完整集合数量写入。
+- 所有文档任务批次全部落库成功后，才启动文档导出调度。
+- 任一批次落库失败时，作业应进入失败处理，不启动半批导出。
+
+## 2026-07-29 架构补充：增量同步
+
+定时抓取目录时不得默认全量删除再重新下载。系统需要保存一份跨 job 的文档同步状态，用它判断本次扫描到的远端文档是否需要重新导出。
+
+第一版增量同步采用“远端元数据优先”的策略：
+
+1. 钉钉节点模型扩展 `remoteUpdatedAt` 和 `remoteVersion`。如果真实接口返回字段名不同，HTTP 客户端应兼容常见字段，例如 `updatedAt`、`modifiedTime`、`gmtModified`、`version`、`revision`。
+2. 新增长期状态表 `dingtalk_document_sync_state`，按 `workspace_name + dentry_uuid` 唯一保存每个文档上次成功导出的远端版本、远端更新时间、本地路径和最近成功 job。
+3. 每次扫描目录后生成导出计划：
+   - `NEW`：本地没有同步状态，创建 `PENDING` 文档任务。
+   - `UPDATED`：远端版本或更新时间和本地状态不同，创建 `PENDING` 文档任务。
+   - `UNCHANGED`：远端版本和更新时间未变化，创建 `SKIPPED` 文档任务，不进入下载调度。
+   - `MISSING_REMOTE`：上次存在但本次扫描不到，第一版只记录为后续能力，不删除本地文件。
+4. 文档导出成功后更新 `dingtalk_document_sync_state`；文档失败时保留旧同步状态，避免一次失败覆盖可用的历史结果。
+
+第一版不做本地文件删除。远端消失、权限变化或分页异常都可能造成误判，因此删除策略必须后续通过显式配置启用。
+
+## 2026-07-29 行为补充：本地已导出文件复用与原地更新
+
+增量同步不能只判断远端版本和更新时间，还必须校验本地导出结果是否仍然存在。否则数据库记录显示未变化，但本地 `README.md`、图片或附件被人为删除时，系统会错误跳过，导致调用方拿不到实际文件。
+
+第一版本地复用策略如下：
+
+1. 如果存在 `dingtalk_document_sync_state`，且远端版本、远端更新时间均未变化，并且 `local_path/README.md` 存在，则本次文档任务标记为 `SKIPPED`，不再调用钉钉导出和下载接口。
+2. 如果存在同步状态但 `local_path/README.md` 不存在，即使远端元数据未变化，也必须重新导出，用于修复本地缺失文件。
+3. 如果远端元数据变化，且同步状态里保存了 `local_path`，本次导出继续写入同一个本地目录，而不是在新的 job 目录下再生成一份重复文件。
+4. 如果没有同步状态，本次导出也按 `outputDirectory + 文档相对路径` 计算稳定目录，不再生成 `exp_...` 目录；导出成功后写入同步状态。
+5. 原地更新前只清理导出器自己生成的内容：`README.md`、`manifest.json`、`assets/`、`attachments/`、`references/`。不清理整个文档目录，避免误删调用方手工放入的其他文件。
+6. 对于升级到增量同步前已经导出的历史目录，如果数据库里没有对应同步状态，后续同一路径导出会覆盖同名稳定目录并建立同步状态；之后相同文档会按上述规则跳过或原地更新。

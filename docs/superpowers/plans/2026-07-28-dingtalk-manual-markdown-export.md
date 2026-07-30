@@ -15,10 +15,10 @@
 - 导出任务和文档任务分离。
 - 第一版使用本地线程池执行文档任务。
 - 输出形式为展开后的本地 Markdown 目录，不是 zip。
-- 在调用方提供的 `outputDirectory` 下创建唯一任务子目录。
+- 直接使用调用方提供的 `outputDirectory` 作为稳定输出根目录，`jobId` 只用于任务追踪，不参与本地路径。
 - 钉钉源导出格式只使用 DOCX。
 - 默认文档导出并发数为 `3`。
-- 第一版不自动重试失败文档，只记录重试字段并预留能力。
+- 文档任务支持有限自动重试；不可恢复错误快速失败；任何 HTTP、文档或 Job 超时都必须落为失败终态，不能让服务一直卡住。
 - 密钥只能放在服务端配置中，不能从 API 请求体传入。
 - 后端进程只能写入规范化后的请求输出目录下。
 - 遵循当前包结构：`controller`, `service`, `service.impl`, `mapper`, `entity`, `dto`, `vo`, `enums`, `util`, `config`。
@@ -331,6 +331,85 @@ public enum ErrorCode {
 Run: `mvn -Dtest=DingtalkExportStatusTests test`
 
 Expected: PASS.
+
+### Task C: 大批量文档任务分批落库
+
+**Files:**
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImpl.java`
+- Modify: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImplTests.java`
+- Modify: `src/test/java/com/example/dataplatform/dingtalk/smoke/DingtalkExportCapacitySmokeTests.java`
+
+**Interfaces:**
+- Produces: `DingtalkMarkdownExportServiceImpl` internally inserts discovered `DingtalkExportDocument` rows in batches of 500.
+- Preserves: job counters use the full discovered document count.
+- Preserves: `DingtalkDocumentTaskScheduler#process(...)` is invoked only after all insert batches complete.
+
+- [x] **Step 1: Write failing service test**
+
+Add a service test with 1200 collected documents and verify `batchInsert` is called with batches of `500`, `500`, and `200`.
+
+- [x] **Step 2: Run red test**
+
+Run: `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd "-Dtest=DingtalkMarkdownExportServiceImplTests#createPersistsDiscoveredDocumentsInBatchesBeforeSchedulingExport" test`
+
+Expected: FAIL before implementation because the service calls `batchInsert` only once.
+
+- [x] **Step 3: Implement batched insert**
+
+Add internal batching in `DingtalkMarkdownExportServiceImpl` with `DOCUMENT_INSERT_BATCH_SIZE = 500` and keep scheduler invocation after all batches.
+
+- [x] **Step 4: Run smoke and full verification**
+
+Run explicit smoke with 7000 and 10000 documents, then run full `mvn test`.
+
+Expected: PASS; regular test suite skips smoke unless `-Dsmoke.enabled=true` is set.
+
+### Task D: 增量同步计划与跳过未变化文档
+
+**Files:**
+- Create: `src/main/resources/db/migration/V2__create_dingtalk_document_sync_state.sql`
+- Create: `src/main/java/com/example/dataplatform/dingtalk/domain/entity/DingtalkDocumentSyncState.java`
+- Create: `src/main/java/com/example/dataplatform/dingtalk/domain/internal/DingtalkDocumentExportPlan.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/client/response/DingtalkNode.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/domain/internal/CollectedDingtalkDocument.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/domain/entity/DingtalkExportDocument.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentCollector.java`
+- Create: `src/main/java/com/example/dataplatform/dingtalk/mapper/DingtalkDocumentSyncStateMapper.java`
+- Create: `src/main/resources/mapper/DingtalkDocumentSyncStateMapper.xml`
+- Create: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentIncrementalPlanner.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImpl.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentIncrementalPlannerTests.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/mapper/DingtalkDocumentSyncStateMapperTests.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImplTests.java`
+
+**Interfaces:**
+- Produces: `DingtalkDocumentSyncStateMapper#findByWorkspaceAndDentryUuid(String workspaceName, String dentryUuid)`.
+- Produces: `DingtalkDocumentSyncStateMapper#upsert(DingtalkDocumentSyncState state)`.
+- Produces: `DingtalkDocumentIncrementalPlanner#createPlan(String workspaceName, List<CollectedDingtalkDocument> documents): List<DingtalkDocumentExportPlan>`.
+- Preserves: unchanged documents are inserted into `dingtalk_export_document` as `SKIPPED` and are not returned by `findByJobIdAndStatus(..., PENDING)`.
+- Preserves: sync state is updated only for successful exported documents.
+
+- [x] **Step 1: Write failing planner and mapper tests**
+
+Add tests for `NEW`, `UPDATED`, and `UNCHANGED` decisions and for `dingtalk_document_sync_state` upsert/read behavior.
+
+- [x] **Step 2: Run red tests**
+
+Run: `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd "-Dtest=DingtalkDocumentIncrementalPlannerTests,DingtalkDocumentSyncStateMapperTests" test`
+
+Expected: FAIL because the sync state table, mapper, and planner do not exist.
+
+- [x] **Step 3: Implement sync metadata model**
+
+Add migration, entity, mapper, XML, `DingtalkNode` metadata fields, and `CollectedDingtalkDocument` metadata fields.
+
+- [x] **Step 4: Implement planner and service integration**
+
+Use the planner in `DingtalkMarkdownExportServiceImpl` before document rows are inserted. Insert unchanged documents with `SKIPPED`; only pending rows are scheduled. After scheduler completes, update sync state for successful documents.
+
+- [x] **Step 5: Verify**
+
+Run planner/mapper/service tests, explicit smoke test, and full `mvn test`.
 
 - [ ] **Step 8: Commit**
 
@@ -2479,3 +2558,252 @@ git commit -m "feat: add dingtalk markdown export api"
 - Use fake `DingtalkClient` implementations for tests. Do not call real DingTalk during automated tests.
 - Commit after each task so failures can be isolated and reviewed.
 - After Task 8, manually test with a real DingTalk path only after `DINGTALK_APP_KEY`, `DINGTALK_APP_SECRET`, and a writable `outputDirectory` are configured.
+## 2026-07-29 增量计划：执行器拆分与实时进度统计
+
+**目标：** 在不改变现有 API 契约的前提下，拆分作业编排与文档导出执行器，并让作业进度在每个文档状态变化后实时刷新。
+
+**完成记录：**
+
+- [x] 明确执行器拆分方案：`dingtalkJobExecutor` 用于作业编排，`dingtalkDocumentExecutor` 用于单文档导出。
+- [x] 明确配置边界：新增 `jobConcurrency` / `DINGTALK_JOB_CONCURRENCY`，保留 `exportConcurrency` / `DINGTALK_EXPORT_CONCURRENCY` 表示文档并发。
+- [x] 明确实时进度方案：以 `dingtalk_export_document` 聚合状态计数，再回写 `dingtalk_export_job` 计数字段。
+
+### Task A: 执行器拆分
+
+**Files:**
+- Modify: `src/main/java/com/example/dataplatform/config/DingtalkExportProperties.java`
+- Modify: `src/main/java/com/example/dataplatform/config/DingtalkExportConfig.java`
+- Modify: `src/main/resources/application.yml`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImpl.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskScheduler.java`
+- Test: `src/test/java/com/example/dataplatform/config/DingtalkExportConfigTests.java`
+
+**Interfaces:**
+- Produces: `DingtalkExportProperties#getJobConcurrency()` with default `2`.
+- Produces: bean `dingtalkJobExecutor`.
+- Produces: bean `dingtalkDocumentExecutor`.
+- Consumes: `DingtalkMarkdownExportServiceImpl` injects `@Qualifier("dingtalkJobExecutor") Executor`.
+- Consumes: `DingtalkDocumentTaskScheduler` injects `@Qualifier("dingtalkDocumentExecutor") Executor`.
+
+- [x] **Step 1: Write failing configuration test**
+
+Create `src/test/java/com/example/dataplatform/config/DingtalkExportConfigTests.java` with an `ApplicationContextRunner` that registers `DingtalkExportConfig` and `DingtalkExportProperties`, sets `dingtalk.export.job-concurrency=2` and `dingtalk.export.export-concurrency=3`, and asserts both executor beans exist and are different instances.
+
+- [x] **Step 2: Run red test**
+
+Run: `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DingtalkExportConfigTests test`
+
+Expected: FAIL because `jobConcurrency`, `dingtalkJobExecutor`, and `dingtalkDocumentExecutor` do not exist yet.
+
+- [x] **Step 3: Implement minimal config split**
+
+Add `jobConcurrency = 2`, create both executor beans, wire service to the job executor and scheduler to the document executor, and add `job-concurrency: ${DINGTALK_JOB_CONCURRENCY:2}` to `application.yml`.
+
+- [x] **Step 4: Run green test**
+
+Run: `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DingtalkExportConfigTests test`
+
+Expected: PASS.
+
+### Task B: 实时进度统计
+
+**Files:**
+- Create: `src/main/java/com/example/dataplatform/dingtalk/domain/internal/DingtalkDocumentStatusCount.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/mapper/DingtalkExportDocumentMapper.java`
+- Modify: `src/main/resources/mapper/DingtalkExportDocumentMapper.xml`
+- Create: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkExportProgressService.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskScheduler.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkExportProgressServiceTests.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskSchedulerTests.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/mapper/DingtalkExportMapperTests.java`
+
+**Interfaces:**
+- Produces: `DingtalkExportDocumentMapper#countByJobIdGroupByStatus(String jobId)`.
+- Produces: `DingtalkExportProgressService#refreshCounts(String jobId)`.
+- Consumes: `DingtalkDocumentTaskScheduler` calls `refreshCounts(jobId)` after updating a document to `RUNNING` and after updating it to `SUCCESS` or `FAILED`.
+
+- [x] **Step 1: Write failing scheduler/progress tests**
+
+Add tests proving the scheduler requests a refresh after each status transition, and proving the progress service maps `PENDING`, `RUNNING`, `SUCCESS`, and `FAILED` counts onto the job row.
+
+- [x] **Step 2: Run red tests**
+
+Run: `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DingtalkDocumentTaskSchedulerTests,DingtalkExportProgressServiceTests test`
+
+Expected: FAIL because the progress service and mapper aggregation do not exist yet.
+
+- [x] **Step 3: Implement minimal progress aggregation**
+
+Add the status count model, mapper method and XML SQL, progress service, and scheduler refresh calls. The progress service must keep the current job status/message/timestamps and only update count fields plus `updatedAt`.
+
+- [x] **Step 4: Run green tests and mapper coverage**
+
+Run: `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DingtalkDocumentTaskSchedulerTests,DingtalkExportProgressServiceTests,DingtalkExportMapperTests test`
+
+Expected: PASS.
+
+### Task E: 本地已导出文件复用与原地更新
+
+**Files:**
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/domain/internal/DingtalkDocumentExportPlan.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentIncrementalPlanner.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImpl.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentExportWorker.java`
+- Modify: `src/main/java/com/example/dataplatform/component/file/LocalExportWriter.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentIncrementalPlannerTests.java`
+- Test: `src/test/java/com/example/dataplatform/component/file/LocalExportWriterTests.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentExportWorkerTests.java`
+
+**Interfaces:**
+- Produces: `DingtalkDocumentExportPlan` carries the reusable existing `localPath` from sync state.
+- Preserves: unchanged documents are skipped only when remote metadata is unchanged and `local_path/README.md` exists.
+- Preserves: missing local output forces a `PENDING` document task even when remote metadata is unchanged.
+- Preserves: changed documents with existing sync state reuse the old `localPath` so output is overwritten in place.
+- Produces: `LocalExportWriter#prepareDocumentDirectory(Path)` cleans generated files before a fresh write.
+
+- [x] **Step 1: Record local reuse semantics in spec and plan**
+
+Clarify skip, repair and overwrite rules before implementation.
+
+- [x] **Step 2: Write failing tests**
+
+Add planner tests for existing local README vs missing local README, writer tests for generated-directory cleanup, and worker tests proving an existing `localPath` is reused instead of creating a new job directory.
+
+- [x] **Step 3: Run red tests**
+
+Run:
+
+```bash
+E:\Maven\apache-maven-3.8.6\bin\mvn.cmd "-Dtest=DingtalkDocumentIncrementalPlannerTests,LocalExportWriterTests,DingtalkDocumentExportWorkerTests" test
+```
+
+Expected: FAIL before implementation because planner does not check local files, plan does not carry `localPath`, writer has no cleanup hook, and worker ignores existing `localPath`.
+
+- [x] **Step 4: Implement local reuse and clean overwrite**
+
+Extend export plans with existing local path, pass it into inserted document rows, use existing `localPath` in the worker when present, and clean generated outputs before exporting into that directory.
+
+- [x] **Step 5: Verify**
+
+Run targeted tests and then full test suite with `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd test`.
+
+### Task F: 稳定输出根目录，不再按 jobId 新建目录
+
+**Files:**
+- Modify: `src/main/java/com/example/dataplatform/common/util/SafePathUtil.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImpl.java`
+- Modify: `src/test/java/com/example/dataplatform/common/util/SafePathUtilTests.java`
+- Modify: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkMarkdownExportServiceImplTests.java`
+
+**Interfaces:**
+- Preserves: `jobId` is still generated, persisted and returned by API for progress tracking.
+- Changes: `SafePathUtil.resolveOutputRoot(requestedOutputDirectory, jobId)` validates and returns `requestedOutputDirectory` itself.
+- Changes: job `outputDirectory` and scheduler `jobOutputRoot` use the stable caller-provided root, not `outputDirectory/jobId`.
+- Preserves: updated documents with existing sync state reuse and overwrite the previous `localPath`.
+
+- [x] **Step 1: Record stable output root semantics in spec and plan**
+
+Replace the old “unique job subdirectory” rule with stable output root behavior.
+
+- [x] **Step 2: Write failing tests**
+
+Update path and service tests to expect `E:/exports/dingtalk` rather than `E:/exports/dingtalk/exp_001`.
+
+- [x] **Step 3: Run red tests**
+
+Run:
+
+```bash
+E:\Maven\apache-maven-3.8.6\bin\mvn.cmd "-Dtest=SafePathUtilTests,DingtalkMarkdownExportServiceImplTests" test
+```
+
+Expected: FAIL before implementation because `resolveOutputRoot` still appends `jobId`.
+
+- [x] **Step 4: Implement stable output root**
+
+Change `resolveOutputRoot` to return the normalized requested output directory after validation. Keep the method signature to minimize call-site churn.
+
+- [x] **Step 5: Verify**
+
+Run targeted tests, then full `E:\Maven\apache-maven-3.8.6\bin\mvn.cmd test` and `git diff --check`.
+
+### Task G: 导出链路超时、重试和快速失败
+
+**Files:**
+- Modify: `src/main/java/com/example/dataplatform/config/DingtalkExportProperties.java`
+- Modify: `src/main/resources/application.yml`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/client/DingtalkHttpClient.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentExportWorker.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskScheduler.java`
+- Modify: `src/main/java/com/example/dataplatform/dingtalk/mapper/DingtalkExportDocumentMapper.java`
+- Modify: `src/main/resources/mapper/DingtalkExportDocumentMapper.xml`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/client/DingtalkHttpClientTests.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentExportWorkerTests.java`
+- Test: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskSchedulerTests.java`
+
+**Interfaces:**
+- Produces: `DingtalkExportProperties#getHttpConnectTimeoutSeconds()`, `getHttpReadTimeoutSeconds()`, `getDocumentTimeoutSeconds()`, `getJobTimeoutSeconds()`, `getRetryInitialDelaySeconds()`, and `getRetryMaxDelaySeconds()`.
+- Produces: `DingtalkHttpClient` uses configured connect/read timeout for OpenAPI and download requests.
+- Produces: `DingtalkDocumentExportWorker.exportDocument(...)` retries retryable failures up to `exportMaxRetryCount`, fast-fails unsupported extensions, and records retry counts.
+- Produces: `DingtalkDocumentTaskScheduler.process(...)` converts per-document timeout or async execution errors into failed document rows and refreshes progress.
+- Produces: `DingtalkExportDocumentMapper#findActiveDocumentsStartedBefore(String jobId, LocalDateTime deadline)` for stale active document cleanup.
+
+- [x] **Step 1: Record reliability policy in spec**
+
+Update the original spec to require HTTP timeouts, DingTalk export polling timeout, single-document timeout, Job timeout, finite retries, retryable error classification, unsupported-extension fast failure, and immediate `taskId` persistence where possible.
+
+- [x] **Step 2: Record implementation work in plan**
+
+Append this task to the original plan so the reliability behavior is tracked with the rest of the DingTalk export architecture.
+
+- [x] **Step 3: Add HTTP timeout regression test**
+
+Create `DingtalkHttpClientTests#downloadFileFailsWhenRemoteServerStopsSendingData`, using a local HTTP server that accepts a request but delays the body. Configure `httpReadTimeoutSeconds=1`; assert `downloadFile(...)` raises `BusinessException` with `DINGTALK_DOWNLOAD_FAILED` within 3 seconds.
+
+- [x] **Step 4: Implement HTTP timeout configuration**
+
+Add `httpConnectTimeoutSeconds=10` and `httpReadTimeoutSeconds=120` to `DingtalkExportProperties` and `application.yml`. Build `DingtalkHttpClient` with a `JdkClientHttpRequestFactory` using these timeouts, and use the configured client for downloads instead of `RestClient.create()`.
+
+- [x] **Step 5: Add fast-failure regression test**
+
+Add a worker test where `docName` ends in `.able`. Assert no DingTalk export format is submitted, the document fails immediately, `errorCode=DINGTALK_EXPORT_FAILED`, `retryCount=0`, and the error message names the unsupported extension.
+
+- [x] **Step 6: Implement unsupported-extension fast failure**
+
+Add an unsupported top-level extension set containing `.able`, `.amind`, and `.dlink`. In `exportDocumentContent(...)`, before Markdown export, throw a non-retryable `BusinessException` for these extensions.
+
+- [x] **Step 7: Add retry regression tests**
+
+Add worker tests proving a retryable download failure is retried up to `exportMaxRetryCount`, then succeeds, and an unsupported-extension failure is not retried.
+
+- [x] **Step 8: Implement retry policy**
+
+Extend worker construction to accept retry configuration from properties. Wrap a single attempt in retry orchestration. Retry only retryable `BusinessException` codes and transient HTTP messages. Increment `retryCount` after failed attempts, preserve `maxRetryCount`, and set final error details after retries are exhausted.
+
+- [x] **Step 9: Add scheduler document-timeout regression test**
+
+Add a scheduler test using an executor and worker that never completes within `documentTimeoutSeconds=1`. Assert the scheduler marks the document `FAILED`, sets `errorCode=DINGTALK_EXPORT_TIMEOUT`, sets `finishedAt`, calls `updateProgress`, and refreshes counts.
+
+- [x] **Step 10: Implement scheduler timeout handling**
+
+Inject `DingtalkExportProperties` into `DingtalkDocumentTaskScheduler`. Wrap document futures with `orTimeout(documentTimeoutSeconds, SECONDS)` and convert timeout/completion exceptions into failed document rows. Avoid throwing from `process(...)` for a single document failure.
+
+- [x] **Step 11: Add job stale-running cleanup test**
+
+Add a mapper/service-level test proving stale `RUNNING`/`PENDING` rows older than job timeout are marked `FAILED` before job finalization.
+
+- [x] **Step 12: Implement job timeout cleanup**
+
+Add mapper methods to find stale active documents by `jobId` and `startedAt/updatedAt` threshold, mark them failed, and refresh counts before final job status calculation.
+
+- [x] **Step 13: Verify**
+
+Run:
+
+```powershell
+E:\Maven\apache-maven-3.8.6\bin\mvn.cmd "-Dtest=DingtalkHttpClientTests,DingtalkDocumentExportWorkerTests,DingtalkDocumentTaskSchedulerTests,DingtalkMarkdownExportServiceImplTests" test
+E:\Maven\apache-maven-3.8.6\bin\mvn.cmd test
+git diff --check
+```
+
+Expected: all tests pass; smoke test may remain skipped; `git diff --check` has no whitespace errors apart from existing CRLF warnings.

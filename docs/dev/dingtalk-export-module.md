@@ -1,0 +1,470 @@
+# 钉钉文档导出模块说明
+
+本文档用于说明当前项目中钉钉知识库导出模块的代码结构、功能边界和执行流程。它面向开发和维护人员，不是需求 spec，也不是实施 plan。
+
+## 模块目标
+
+钉钉导出模块负责把指定钉钉知识库路径下的文档导出到本地目录，输出形态为 Markdown 文档目录：
+
+```text
+outputDirectory/
+  目录A/
+    文档A/
+      README.md
+      manifest.json
+      assets/
+      attachments/
+      references/
+    表格A/
+      README.md
+      表格A.xlsx
+```
+
+`assets/`、`attachments/`、`references/` 只会在对应内容存在时生成；顶层 Excel、PDF、压缩包等非 Markdown 文件直接放在自己的文档目录下。
+
+当前实现支持：
+
+- 手动创建异步导出任务。
+- 通过 `wikiPath` 定位钉钉知识库和目录。
+- 递归或非递归收集目录下文档。
+- 每个文档独立落库、调度、导出、下载和写入。
+- Markdown 图片本地化到 `assets/`。
+- Markdown 内引用的钉钉文档递归导出到 `references/`。
+- Markdown 内非 Markdown 链接作为附件下载到 `attachments/`。
+- 顶层文档会先按文件扩展名判断导出类型，例如 Excel 直接导出为 `xlsx`，钉钉 AI 表格 `.axls` 也会导出为 `.xlsx`，不会先尝试 Markdown，并且文件直接放在文档目录下。
+- 根据远端更新时间/版本和本地文件存在情况跳过未变化文档。
+- 文档更新时覆盖原有本地导出内容，不再按 `jobId` 新建重复目录。
+
+## 代码分层
+
+```text
+com.example.dataplatform.dingtalk
+  controller       对外 REST API
+  service          对 Controller 暴露的服务接口
+  service.impl     导出编排、路径解析、文档收集、调度、执行、增量判断
+  client           钉钉 OpenAPI 客户端边界
+  client.response  钉钉远程返回模型
+  mapper           MyBatis Mapper
+  domain
+    dto            API 请求对象
+    vo             API 响应对象
+    entity         数据库实体
+    enums          任务状态枚举
+    internal       模块内部传递模型
+
+com.example.dataplatform.component
+  document         DOCX 图片提取、Markdown 图片引用本地化
+  file             本地导出目录和文件写入
+
+com.example.dataplatform.config
+  DingtalkExportConfig       导出线程池配置
+  DingtalkExportProperties   钉钉导出配置项
+```
+
+## 核心流程
+
+```mermaid
+flowchart TD
+    A["POST /api/dingtalk/markdown-exports"] --> B["DingtalkMarkdownExportController"]
+    B --> C["DingtalkMarkdownExportServiceImpl.create"]
+    C --> D["创建 dingtalk_export_job"]
+    C --> E["dingtalkJobExecutor 异步执行 runJob"]
+
+    E --> F["WikiPathParser 解析 wikiPath"]
+    F --> G["DingtalkWikiPathResolver 定位知识库目录"]
+    G --> H["DingtalkDocumentCollector 收集文档"]
+    H --> I["DingtalkDocumentIncrementalPlanner 生成导出计划"]
+    I --> J["分批写入 dingtalk_export_document"]
+    J --> K["DingtalkDocumentTaskScheduler 调度 PENDING 文档"]
+
+    K --> L["dingtalkDocumentExecutor 并发执行"]
+    L --> M["DingtalkDocumentExportWorker"]
+    M --> N["钉钉 markdown 导出和下载"]
+    M --> O["钉钉 docx 导出和下载"]
+    O --> P["DocxImageExtractor 提取图片"]
+    N --> Q["MarkdownImageLocalizer 改写图片引用"]
+    Q --> R["导出引用文档和附件"]
+    R --> S["LocalExportWriter 写入本地目录"]
+
+    S --> T["更新 dingtalk_export_document"]
+    T --> U["DingtalkExportProgressService 刷新 job 进度"]
+    K --> V["所有文档结束后汇总 job 状态"]
+    V --> W["成功文档更新 dingtalk_document_sync_state"]
+```
+
+## 对外 API
+
+### 创建导出任务
+
+```http
+POST /api/dingtalk/markdown-exports
+```
+
+请求体：
+
+```json
+{
+  "wikiPath": "知识库名称/目录A/目录B",
+  "includeSubfolders": true,
+  "outputDirectory": "C:/Users/Administrator/Desktop/output"
+}
+```
+
+说明：
+
+- `operatorId` 当前从配置 `dingtalk.export.operator-id` 读取。
+- `outputDirectory` 是稳定输出根目录，系统不会再自动创建 `exp_...` 子目录。
+- 接口立即返回 `jobId` 和初始状态，实际导出在后台线程执行。
+
+响应体：
+
+```json
+{
+  "jobId": "exp_20260729170000_ab12cd",
+  "status": "PENDING"
+}
+```
+
+### 查询任务状态
+
+```http
+GET /api/dingtalk/markdown-exports/{jobId}
+```
+
+返回任务状态、文档总数、成功数、失败数、待执行数、运行中数和输出目录。
+
+## 关键组件
+
+### API 层
+
+- `DingtalkMarkdownExportController`
+
+提供创建任务和查询任务两个接口。Controller 不处理钉钉远程调用，也不处理文件写入，只把请求交给服务层。
+
+### 任务编排
+
+- `DingtalkMarkdownExportServiceImpl`
+
+负责完整导出任务生命周期：
+
+- 生成 `jobId`。
+- 校验并解析本地输出根目录。
+- 创建 `dingtalk_export_job`。
+- 使用 `dingtalkJobExecutor` 异步执行后台任务。
+- 调用路径定位、文档收集、增量计划、文档任务落库和调度。
+- 文档执行完成后汇总 job 状态。
+- 成功文档回写 `dingtalk_document_sync_state`。
+
+文档任务落库按 500 条一批执行，避免大目录导出时生成超大 SQL。
+
+### 路径解析和目录定位
+
+- `WikiPathParser`
+
+把用户传入的 `wikiPath` 拆成：
+
+```text
+workspaceName = 第一段
+folderPath = 后续路径段
+```
+
+- `DingtalkWikiPathResolver`
+
+使用钉钉 API 先匹配知识库，再从根节点开始逐级匹配目录节点。
+
+### 文档收集
+
+- `DingtalkDocumentCollector`
+
+从目标目录读取子节点，处理分页。如果 `includeSubfolders=true`，递归进入子目录。每个文件节点会转换成 `CollectedDingtalkDocument`，保留：
+
+- `dentryUuid`
+- 文档名称
+- 相对路径
+- 远端更新时间
+- 远端版本
+
+### 增量判断
+
+- `DingtalkDocumentIncrementalPlanner`
+
+根据 `dingtalk_document_sync_state` 生成每个文档的导出计划：
+
+- 没有同步状态：`PENDING`，需要导出。
+- 远端版本或更新时间变化：`PENDING`，需要导出。
+- 远端未变化，但本地 `localPath/README.md` 不存在：`PENDING`，用于修复本地缺失文件。
+- 远端未变化，且本地 `README.md` 存在：`SKIPPED`，不进入下载调度。
+
+如果同步状态里已有 `localPath`，导出计划会携带这个路径。后续文档更新时会原地覆盖，不会重新生成一份。
+
+### 文档调度和进度统计
+
+- `DingtalkDocumentTaskScheduler`
+
+只查询当前 job 下 `PENDING` 文档，提交给 `dingtalkDocumentExecutor` 并发处理。每个文档进入 `RUNNING` 和终态后都会刷新一次进度。
+
+- `DingtalkExportProgressService`
+
+以 `dingtalk_export_document` 为事实来源，按 `status` 聚合数量后回写到 `dingtalk_export_job`：
+
+- `pending_docs`
+- `running_docs`
+- `exported_docs`
+- `failed_docs`
+- `total_docs`
+
+### 单文档导出执行
+
+- `DingtalkDocumentExportWorker`
+
+负责单个文档的远程导出和本地落盘：
+
+1. 确定本地文档目录。
+   - 如果文档已有 `localPath`，优先使用旧路径。
+   - 否则按 `outputDirectory + sourcePathJson` 计算稳定路径。
+2. 调用 `LocalExportWriter.prepareDocumentDirectory` 清理旧生成内容。
+3. 先按文件扩展名判断是否为非 Markdown 类型。
+   - `.xlsx`、`.xls`、`.csv` 等表格文件直接按对应格式导出，钉钉 AI 表格 `.axls` 按 `xlsx` 导出。
+   - `.pdf`、`.pptx`、`.zip`、`.rar` 等文件直接按对应格式导出。
+   - 无明确附件扩展名的文档继续走 Markdown 导出链路。
+4. 非 Markdown 顶层文件会直接下载到当前文档目录，并生成一个指向该文件的 `README.md`。
+5. Markdown 文档会导出 Markdown。
+6. Markdown 文档会再导出 DOCX 并提取图片。
+7. 改写 Markdown 图片引用到 `assets/`。
+8. 处理 Markdown 内引用的钉钉文档和附件。
+9. 写入 `README.md` 和 `manifest.json`。
+10. 更新文档状态为 `SUCCESS` 或 `FAILED`。
+
+### 本地文件写入
+
+- `LocalExportWriter`
+
+负责本地目录解析和写入。写入前只清理导出器生成的内容：
+
+- `README.md`
+- `manifest.json`
+- `assets/`
+- `attachments/`
+- `references/`
+
+不会删除整个文档目录，避免误删用户手工放入的其他文件。
+
+### 钉钉客户端
+
+- `DingtalkClient`
+- `DingtalkHttpClient`
+
+`DingtalkClient` 是服务层依赖的抽象接口，便于测试时替换为 fake client。
+
+`DingtalkHttpClient` 负责真实钉钉 OpenAPI 调用：
+
+- 获取并缓存 `accessToken`。
+- 分页查询知识库。
+- 分页查询节点。
+- 提交导出任务。
+- 查询导出任务状态。
+- 下载导出文件。
+
+节点元数据会兼容多个常见字段名读取更新时间和版本，例如 `updatedAt`、`modifiedTime`、`gmtModified`、`version`、`revision`。
+
+## 数据库表
+
+### dingtalk_export_job
+
+记录一次导出任务。
+
+核心字段：
+
+- `job_id`：任务 ID，对外查询使用。
+- `operator_id`：钉钉操作人。
+- `wiki_path`：用户传入的知识库路径。
+- `workspace_name`：解析出的知识库名称。
+- `folder_path_json`：解析出的目录路径。
+- `output_directory`：稳定输出根目录。
+- `status`：任务状态。
+- `total_docs`、`exported_docs`、`failed_docs`、`pending_docs`、`running_docs`：进度统计。
+- `started_at`、`finished_at`：任务时间。
+
+### dingtalk_export_document
+
+记录某次 job 下的文档任务。
+
+核心字段：
+
+- `job_id`
+- `dentry_uuid`
+- `doc_name`
+- `source_path_json`
+- `local_path`
+- `remote_updated_at`
+- `remote_version`
+- `status`
+- `dingtalk_task_id`
+- `error_code`
+- `error_message`
+
+同一个 job 内 `job_id + dentry_uuid` 唯一。
+
+### dingtalk_document_sync_state
+
+跨 job 的长期同步状态表，用于增量导出判断。
+
+核心字段：
+
+- `workspace_name`
+- `dentry_uuid`
+- `remote_updated_at`
+- `remote_version`
+- `local_path`
+- `last_success_job_id`
+- `last_exported_at`
+
+`workspace_name + dentry_uuid` 唯一。文档导出成功后更新；文档失败时不覆盖旧同步状态。
+
+## 状态流转
+
+### Job 状态
+
+```text
+PENDING -> RUNNING -> SUCCESS
+                   -> PARTIAL_SUCCESS
+                   -> FAILED
+```
+
+判断规则：
+
+- 没有失败文档：`SUCCESS`。
+- 有成功也有失败：`PARTIAL_SUCCESS`。
+- 没有成功文档且存在失败：`FAILED`。
+
+### Document 状态
+
+```text
+PENDING -> RUNNING -> SUCCESS
+                   -> FAILED
+
+SKIPPED
+```
+
+`SKIPPED` 表示增量判断认为文档无需重新导出。调度器只处理 `PENDING` 文档。
+
+## 本地输出规则
+
+当前本地输出根目录就是请求里的 `outputDirectory`，不再拼接 `jobId`。
+
+示例：
+
+```text
+wikiPath = 知识库/产品资料/V1
+outputDirectory = C:/exports/dingtalk
+```
+
+输出路径：
+
+```text
+C:/exports/dingtalk/
+  产品资料/
+    V1/
+      文档A/
+        README.md
+        manifest.json
+        assets/
+```
+
+更新策略：
+
+- 未变化且本地文件存在：跳过。
+- 未变化但本地文件缺失：重新导出。
+- 远端变化且有旧 `localPath`：在旧目录原地覆盖。
+- 远端变化但没有旧 `localPath`：按稳定路径写入。
+- 顶层文件有明确非 Markdown 扩展名时：直接按扩展名对应格式导出，文件放在当前文档目录，并生成 README 链接。
+- 顶层文件没有明确扩展名但钉钉返回“只能导出为某格式”的提示时：按提示格式降级导出，文件放在当前文档目录。
+
+## 配置项
+
+配置前缀：`dingtalk.export`
+
+常用配置：
+
+```yaml
+dingtalk:
+  export:
+    app-key: ${DINGTALK_APP_KEY}
+    app-secret: ${DINGTALK_APP_SECRET}
+    operator-id: ${DINGTALK_OPERATOR_ID}
+    job-concurrency: ${DINGTALK_JOB_CONCURRENCY:2}
+    export-concurrency: ${DINGTALK_EXPORT_CONCURRENCY:3}
+    export-poll-interval-seconds: ${DINGTALK_EXPORT_POLL_INTERVAL_SECONDS:2}
+    export-poll-timeout-seconds: ${DINGTALK_EXPORT_POLL_TIMEOUT_SECONDS:300}
+```
+
+线程池：
+
+- `dingtalkJobExecutor`：导出任务编排线程池。
+- `dingtalkDocumentExecutor`：单文档导出线程池。
+
+## Flyway 迁移
+
+迁移脚本：
+
+- `V1__create_dingtalk_export_tables.sql`
+  - 创建 `dingtalk_export_job`
+  - 创建 `dingtalk_export_document`
+
+- `V2__create_dingtalk_document_sync_state.sql`
+  - 给 `dingtalk_export_document` 增加远端更新时间和版本字段
+  - 创建 `dingtalk_document_sync_state`
+
+注意：
+
+- 不要只删除 `flyway_schema_history` 而保留业务表。
+- 如果 Flyway history 被删但业务表还在，Flyway 会误以为迁移没执行过，重新执行建表脚本后失败。
+- 开发环境要重置数据库时，应整体重建库，或保证业务表和 Flyway history 一起保持一致。
+
+## 测试覆盖
+
+当前测试覆盖了以下方向：
+
+- API Controller。
+- 请求参数校验。
+- wikiPath 解析。
+- 知识库和目录定位。
+- 文档收集。
+- 导出任务编排。
+- 文档任务分批落库。
+- 执行器拆分。
+- 实时进度统计。
+- 增量同步判断。
+- 本地已存在文件跳过和原地覆盖。
+- Markdown 图片本地化。
+- 引用文档导出。
+- 附件下载。
+- Mapper 和 Flyway 迁移。
+- 大批量文档 smoke 测试。
+
+常用验证命令：
+
+```powershell
+E:\Maven\apache-maven-3.8.6\bin\mvn.cmd test
+```
+
+显式运行容量 smoke 测试：
+
+```powershell
+E:\Maven\apache-maven-3.8.6\bin\mvn.cmd "-Dsmoke.enabled=true" "-Dsmoke.document-count=1000" "-Dtest=DingtalkExportCapacitySmokeTests" test
+```
+
+## 当前边界
+
+当前模块还没有实现：
+
+- 定时任务入口。
+- 分布式 Worker。
+- 消息队列。
+- 单文档手动重试接口。
+- 取消任务。
+- WebSocket 进度推送。
+- 搜索索引或向量化。
+- 删除远端已不存在文档对应的本地文件。
+
+这些能力可以在现有任务表、文档任务表和同步状态表之上继续扩展。
