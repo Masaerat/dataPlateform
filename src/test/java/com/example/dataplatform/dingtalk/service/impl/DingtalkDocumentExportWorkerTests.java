@@ -2,6 +2,8 @@ package com.example.dataplatform.dingtalk.service.impl;
 
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.common.exception.BusinessException;
+import com.example.dataplatform.common.exception.ErrorCode;
 import com.example.dataplatform.dingtalk.client.DingtalkClient;
 import com.example.dataplatform.dingtalk.client.response.DingtalkExportSubmitResult;
 import com.example.dataplatform.dingtalk.client.response.DingtalkExportTaskResult;
@@ -59,6 +61,38 @@ class DingtalkDocumentExportWorkerTests {
     }
 
     @Test
+    void reusesExistingLocalPathAndOverwritesGeneratedFiles() throws Exception {
+        Path existingDirectory = tempDir.resolve("previous-export").resolve("Document A");
+        Files.createDirectories(existingDirectory.resolve("assets"));
+        Files.writeString(existingDirectory.resolve("README.md"), "# Old Markdown\n");
+        Files.writeString(existingDirectory.resolve("assets").resolve("old-image.png"), "old");
+        Files.writeString(existingDirectory.resolve("manual-note.txt"), "keep");
+
+        DingtalkExportDocument document = newDocument();
+        document.setLocalPath(existingDirectory.toString());
+        MarkdownAndDocxClient client = new MarkdownAndDocxClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50)
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir.resolve("new-job"));
+
+        Path documentDirectory = Path.of(result.getLocalPath());
+        assertThat(documentDirectory).isEqualTo(existingDirectory);
+        assertThat(Files.readString(documentDirectory.resolve("README.md"))).contains("# Direct Markdown");
+        assertThat(Files.exists(documentDirectory.resolve("assets").resolve("old-image.png"))).isFalse();
+        assertThat(Files.readAllBytes(documentDirectory.resolve("assets").resolve("image-01.png")))
+                .containsExactly(1, 2, 3);
+        assertThat(Files.readString(documentDirectory.resolve("manual-note.txt"))).isEqualTo("keep");
+    }
+
+    @Test
     void failsDocumentWhenDirectMarkdownExportIsUnsupported() {
         DingtalkExportDocument document = newDocument();
         UnsupportedMarkdownClient client = new UnsupportedMarkdownClient();
@@ -77,6 +111,124 @@ class DingtalkDocumentExportWorkerTests {
         assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.FAILED);
         assertThat(result.getErrorMessage()).contains("targetFormat unsupported");
         assertThat(client.formats).containsExactly("markdown");
+    }
+
+    @Test
+    void exportsTopLevelSpreadsheetDocumentInsideDocumentDirectoryWithoutTryingMarkdown() throws Exception {
+        DingtalkExportDocument document = newDocument();
+        document.setDocName("account-sheet.xlsx");
+        document.setDentryUuid("sheet-node");
+        TopLevelAttachmentClient client = new TopLevelAttachmentClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50)
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        Path documentDirectory = Path.of(result.getLocalPath());
+        String readme = Files.readString(documentDirectory.resolve("README.md"));
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.SUCCESS);
+        assertThat(readme).contains("# account-sheet.xlsx");
+        assertThat(readme).contains("[account-sheet.xlsx](account-sheet.xlsx)");
+        assertThat(Files.readAllBytes(documentDirectory.resolve("account-sheet.xlsx")))
+                .containsExactly(21, 22, 23);
+        assertThat(documentDirectory.resolve("attachments")).doesNotExist();
+        assertThat(client.formats).containsExactly("xlsx");
+    }
+
+    @Test
+    void exportsTopLevelAiSpreadsheetDocumentAsXlsxWithoutTryingMarkdown() throws Exception {
+        DingtalkExportDocument document = newDocument();
+        document.setDocName("skills.axls");
+        document.setDentryUuid("sheet-node");
+        TopLevelAttachmentClient client = new TopLevelAttachmentClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50)
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.SUCCESS);
+        Path documentDirectory = Path.of(result.getLocalPath());
+        String readme = Files.readString(documentDirectory.resolve("README.md"));
+        assertThat(readme).contains("[skills.xlsx](skills.xlsx)");
+        assertThat(Files.readAllBytes(documentDirectory.resolve("skills.xlsx")))
+                .containsExactly(21, 22, 23);
+        assertThat(documentDirectory.resolve("skills.axls")).doesNotExist();
+        assertThat(documentDirectory.resolve("assets")).doesNotExist();
+        assertThat(documentDirectory.resolve("attachments")).doesNotExist();
+        assertThat(client.formats).containsExactly("xlsx");
+    }
+
+    @Test
+    void failsUnsupportedTopLevelExtensionWithoutSubmittingExport() {
+        DingtalkExportDocument document = newDocument();
+        document.setDocName("rules.able");
+        UnsupportedExtensionClient client = new UnsupportedExtensionClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50),
+                2,
+                Duration.ZERO,
+                Duration.ZERO
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.FAILED);
+        assertThat(result.getErrorCode()).isEqualTo("DINGTALK_EXPORT_FAILED");
+        assertThat(result.getErrorMessage()).contains(".able");
+        assertThat(result.getRetryCount()).isZero();
+        assertThat(result.getMaxRetryCount()).isEqualTo(2);
+        assertThat(client.formats).isEmpty();
+    }
+
+    @Test
+    void retriesRetryableDownloadFailureAndRecordsRetryCount() throws Exception {
+        DingtalkExportDocument document = newDocument();
+        document.setDocName("account-sheet.xlsx");
+        document.setDentryUuid("sheet-node");
+        FlakyDownloadClient client = new FlakyDownloadClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50),
+                2,
+                Duration.ZERO,
+                Duration.ZERO
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        Path documentDirectory = Path.of(result.getLocalPath());
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.SUCCESS);
+        assertThat(result.getRetryCount()).isEqualTo(1);
+        assertThat(result.getMaxRetryCount()).isEqualTo(2);
+        assertThat(Files.readAllBytes(documentDirectory.resolve("account-sheet.xlsx")))
+                .containsExactly(31, 32, 33);
+        assertThat(client.downloadAttempts).isEqualTo(2);
+        assertThat(client.formats).containsExactly("xlsx", "xlsx");
     }
 
     @Test
@@ -223,6 +375,65 @@ class DingtalkDocumentExportWorkerTests {
         public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
             formats.add(targetFormat);
             throw new RuntimeException("targetFormat unsupported: " + targetFormat);
+        }
+    }
+
+    private static class TopLevelAttachmentClient extends FakeDingtalkClient {
+        private final List<String> formats = new ArrayList<>();
+
+        @Override
+        public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
+            formats.add(targetFormat);
+            if ("markdown".equals(targetFormat)) {
+                throw new RuntimeException("spreadsheet should not be exported as markdown");
+            }
+            if ("xlsx".equals(targetFormat)) {
+                return new DingtalkExportSubmitResult("task-sheet-xlsx", "https://example.test/sheet-node.xlsx");
+            }
+            throw new RuntimeException("targetFormat unsupported: " + targetFormat);
+        }
+
+        @Override
+        public void downloadFile(String downloadUrl, Path targetFile) {
+            try {
+                Files.write(targetFile, new byte[]{21, 22, 23});
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
+        }
+    }
+
+    private static class UnsupportedExtensionClient extends FakeDingtalkClient {
+        private final List<String> formats = new ArrayList<>();
+
+        @Override
+        public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
+            formats.add(targetFormat);
+            throw new RuntimeException("should not submit export");
+        }
+    }
+
+    private static class FlakyDownloadClient extends FakeDingtalkClient {
+        private final List<String> formats = new ArrayList<>();
+        private int downloadAttempts;
+
+        @Override
+        public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
+            formats.add(targetFormat);
+            return new DingtalkExportSubmitResult("task-sheet-xlsx-" + formats.size(), "https://example.test/sheet-node.xlsx");
+        }
+
+        @Override
+        public void downloadFile(String downloadUrl, Path targetFile) {
+            downloadAttempts++;
+            if (downloadAttempts == 1) {
+                throw new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, "temporary read timeout");
+            }
+            try {
+                Files.write(targetFile, new byte[]{31, 32, 33});
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
         }
     }
 

@@ -38,6 +38,7 @@ public class DingtalkDocumentExportWorker {
     private static final Pattern DENTRY_UUID_QUERY = Pattern.compile("(?:^|[?&])(dentryUuid|dentryId|nodeId)=([^&#]+)");
     private static final Pattern DINGTALK_NODE_PATH = Pattern.compile("/i/nodes/([^/?#]+)");
     private static final Pattern EXPORT_FORMAT_HINT = Pattern.compile("can only be exported as ([a-zA-Z0-9]+)");
+    private static final Set<String> UNSUPPORTED_TOP_LEVEL_EXTENSIONS = Set.of(".able", ".amind", ".dlink");
 
     private final DingtalkClient dingtalkClient;
     private final LocalExportWriter writer;
@@ -45,6 +46,9 @@ public class DingtalkDocumentExportWorker {
     private final MarkdownImageLocalizer imageLocalizer;
     private final Duration pollInterval;
     private final Duration pollTimeout;
+    private final int maxRetryCount;
+    private final Duration retryInitialDelay;
+    private final Duration retryMaxDelay;
 
     @Autowired
     public DingtalkDocumentExportWorker(DingtalkClient dingtalkClient,
@@ -54,7 +58,10 @@ public class DingtalkDocumentExportWorker {
                                                DingtalkExportProperties properties) {
         this(dingtalkClient, writer, imageExtractor, imageLocalizer,
                 Duration.ofSeconds(properties.getExportPollIntervalSeconds()),
-                Duration.ofSeconds(properties.getExportPollTimeoutSeconds()));
+                Duration.ofSeconds(properties.getExportPollTimeoutSeconds()),
+                properties.getExportMaxRetryCount(),
+                Duration.ofSeconds(properties.getRetryInitialDelaySeconds()),
+                Duration.ofSeconds(properties.getRetryMaxDelaySeconds()));
     }
 
     public DingtalkDocumentExportWorker(DingtalkClient dingtalkClient,
@@ -63,45 +70,130 @@ public class DingtalkDocumentExportWorker {
                                                MarkdownImageLocalizer imageLocalizer,
                                                Duration pollInterval,
                                                Duration pollTimeout) {
+        this(dingtalkClient, writer, imageExtractor, imageLocalizer, pollInterval, pollTimeout,
+                0, Duration.ZERO, Duration.ZERO);
+    }
+
+    public DingtalkDocumentExportWorker(DingtalkClient dingtalkClient,
+                                               LocalExportWriter writer,
+                                               DocxImageExtractor imageExtractor,
+                                               MarkdownImageLocalizer imageLocalizer,
+                                               Duration pollInterval,
+                                               Duration pollTimeout,
+                                               int maxRetryCount,
+                                               Duration retryInitialDelay,
+                                               Duration retryMaxDelay) {
         this.dingtalkClient = dingtalkClient;
         this.writer = writer;
         this.imageExtractor = imageExtractor;
         this.imageLocalizer = imageLocalizer;
         this.pollInterval = pollInterval;
         this.pollTimeout = pollTimeout;
+        this.maxRetryCount = Math.max(0, maxRetryCount);
+        this.retryInitialDelay = retryInitialDelay == null || retryInitialDelay.isNegative() ? Duration.ZERO : retryInitialDelay;
+        this.retryMaxDelay = retryMaxDelay == null || retryMaxDelay.isNegative() ? Duration.ZERO : retryMaxDelay;
     }
 
     
     public DingtalkExportDocument exportDocument(String operatorId, DingtalkExportDocument document, Path jobOutputRoot) {
         document.setStatus(DingtalkExportDocumentStatus.RUNNING);
         document.setStartedAt(LocalDateTime.now());
-        try {
-            Path documentDirectory = writer.resolveDocumentDirectory(
-                    jobOutputRoot,
-                    parseSourcePath(document.getSourcePathJson(), document.getDocName())
-            );
-            var conversion = exportDocumentContent(
-                    operatorId,
-                    document.getDentryUuid(),
-                    document.getDocName(),
-                    documentDirectory,
-                    document::setDingtalkTaskId,
-                    new HashSet<>(Set.of(document.getDentryUuid()))
-            );
-            writer.writeDocument(documentDirectory, document.getDocName(), document.getDentryUuid(), conversion);
-            document.setLocalPath(documentDirectory.toString());
-            document.setStatus(DingtalkExportDocumentStatus.SUCCESS);
-            document.setFinishedAt(LocalDateTime.now());
-            return document;
-        } catch (Exception exception) {
-            document.setStatus(DingtalkExportDocumentStatus.FAILED);
-            document.setErrorCode(exception instanceof BusinessException businessException
-                    ? businessException.getErrorCode().name()
-                    : ErrorCode.DINGTALK_EXPORT_FAILED.name());
-            document.setErrorMessage(exception.getMessage());
-            document.setFinishedAt(LocalDateTime.now());
-            return document;
+        document.setMaxRetryCount(maxRetryCount);
+        document.setRetryCount(document.getRetryCount() == null ? 0 : document.getRetryCount());
+        for (int attempt = 0; attempt <= maxRetryCount; attempt++) {
+            try {
+                return exportDocumentAttempt(operatorId, document, jobOutputRoot);
+            } catch (Exception exception) {
+                if (attempt < maxRetryCount && isRetryable(exception)) {
+                    document.setRetryCount(attempt + 1);
+                    sleepBeforeRetry(attempt);
+                    continue;
+                }
+                document.setStatus(DingtalkExportDocumentStatus.FAILED);
+                document.setErrorCode(exception instanceof BusinessException businessException
+                        ? businessException.getErrorCode().name()
+                        : ErrorCode.DINGTALK_EXPORT_FAILED.name());
+                document.setErrorMessage(exception.getMessage() == null ? exception.toString() : exception.getMessage());
+                document.setFinishedAt(LocalDateTime.now());
+                return document;
+            }
         }
+        return document;
+    }
+
+    private DingtalkExportDocument exportDocumentAttempt(String operatorId, DingtalkExportDocument document, Path jobOutputRoot) throws Exception {
+        Path documentDirectory = resolveDocumentDirectory(document, jobOutputRoot);
+        writer.prepareDocumentDirectory(documentDirectory);
+        var conversion = exportDocumentContent(
+                operatorId,
+                document.getDentryUuid(),
+                document.getDocName(),
+                documentDirectory,
+                document::setDingtalkTaskId,
+                new HashSet<>(Set.of(document.getDentryUuid()))
+        );
+        writer.writeDocument(documentDirectory, document.getDocName(), document.getDentryUuid(), conversion);
+        document.setLocalPath(documentDirectory.toString());
+        document.setStatus(DingtalkExportDocumentStatus.SUCCESS);
+        document.setFinishedAt(LocalDateTime.now());
+        return document;
+    }
+
+    private boolean isRetryable(Exception exception) {
+        if (exception instanceof BusinessException businessException) {
+            ErrorCode code = businessException.getErrorCode();
+            if (code == ErrorCode.DINGTALK_DOWNLOAD_FAILED || code == ErrorCode.DINGTALK_EXPORT_TIMEOUT) {
+                return true;
+            }
+            if (code == ErrorCode.DINGTALK_EXPORT_FAILED) {
+                String message = exception.getMessage() == null ? "" : exception.getMessage().toLowerCase(Locale.ROOT);
+                return !message.contains("unsupported")
+                        && !message.contains("invalidparameter")
+                        && !message.contains("permission")
+                        && !message.contains("not found");
+            }
+            return false;
+        }
+        String message = exception.getMessage() == null ? "" : exception.getMessage().toLowerCase(Locale.ROOT);
+        return message.contains("timeout")
+                || message.contains("timed out")
+                || message.contains("connection")
+                || message.contains("reset")
+                || message.contains("temporar");
+    }
+
+    private void sleepBeforeRetry(int attempt) {
+        Duration delay = retryDelay(attempt);
+        if (delay.isZero()) {
+            return;
+        }
+        try {
+            Thread.sleep(delay.toMillis());
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private Duration retryDelay(int attempt) {
+        if (retryInitialDelay.isZero()) {
+            return Duration.ZERO;
+        }
+        long multiplier = 1L << Math.min(attempt, 10);
+        long millis = retryInitialDelay.toMillis() * multiplier;
+        if (!retryMaxDelay.isZero()) {
+            millis = Math.min(millis, retryMaxDelay.toMillis());
+        }
+        return Duration.ofMillis(Math.max(0, millis));
+    }
+
+    private Path resolveDocumentDirectory(DingtalkExportDocument document, Path jobOutputRoot) {
+        if (document.getLocalPath() != null && !document.getLocalPath().isBlank()) {
+            return Path.of(document.getLocalPath());
+        }
+        return writer.resolveDocumentDirectory(
+                jobOutputRoot,
+                parseSourcePath(document.getSourcePathJson(), document.getDocName())
+        );
     }
 
     private MarkdownConversionResult exportDocumentContent(String operatorId,
@@ -110,7 +202,30 @@ public class DingtalkDocumentExportWorker {
                                                            Path documentDirectory,
                                                            Consumer<String> taskIdConsumer,
                                                            Set<String> visitingDentryUuids) throws Exception {
-        String markdown = exportMarkdown(operatorId, dentryUuid, taskIdConsumer);
+        String directAttachmentFormat = directAttachmentFormat(docName);
+        String extension = extensionOf(docName);
+        if (visitingDentryUuids.size() == 1 && extension != null && UNSUPPORTED_TOP_LEVEL_EXTENSIONS.contains(extension)) {
+            throw new BusinessException(ErrorCode.DINGTALK_EXPORT_FAILED,
+                    "Unsupported DingTalk file extension: " + extension + ". Current export API only supports adoc/axls and common downloadable formats.");
+        }
+        if (visitingDentryUuids.size() == 1 && directAttachmentFormat != null) {
+            return exportTopLevelAttachment(operatorId, documentDirectory, docName, dentryUuid,
+                    directAttachmentFormat, taskIdConsumer,
+                    "Document type was detected from file extension; downloaded attachment directly.");
+        }
+        String markdown;
+        try {
+            markdown = exportMarkdown(operatorId, dentryUuid, taskIdConsumer);
+        } catch (Exception exception) {
+            if (visitingDentryUuids.size() == 1) {
+                MarkdownConversionResult attachmentResult = exportTopLevelAttachmentFromHint(
+                        operatorId, documentDirectory, docName, dentryUuid, exception, taskIdConsumer);
+                if (attachmentResult != null) {
+                    return attachmentResult;
+                }
+            }
+            throw exception;
+        }
         List<String> localImagePaths = exportDocxImages(operatorId, dentryUuid, documentDirectory, taskIdConsumer);
         var localized = imageLocalizer.localize(markdown, localImagePaths);
         var references = localizeReferencedDocuments(operatorId, localized.markdown(), documentDirectory, visitingDentryUuids);
@@ -119,6 +234,39 @@ public class DingtalkDocumentExportWorker {
         warnings.addAll(localized.warnings());
         warnings.addAll(references.warnings());
         return new MarkdownConversionResult(references.markdown(), localized.imagesLinked(), warnings);
+    }
+
+    private MarkdownConversionResult exportTopLevelAttachmentFromHint(String operatorId,
+                                                                      Path documentDirectory,
+                                                                      String docName,
+                                                                      String dentryUuid,
+                                                                      Exception sourceException,
+                                                                      Consumer<String> taskIdConsumer) throws Exception {
+        String targetFormat = extractExportFormatHint(sourceException.getMessage());
+        if (targetFormat == null) {
+            return null;
+        }
+        return exportTopLevelAttachment(operatorId, documentDirectory, docName, dentryUuid, targetFormat, taskIdConsumer,
+                "Document is not exportable as Markdown; downloaded attachment instead.");
+    }
+
+    private MarkdownConversionResult exportTopLevelAttachment(String operatorId,
+                                                              Path documentDirectory,
+                                                              String docName,
+                                                              String dentryUuid,
+                                                              String targetFormat,
+                                                              Consumer<String> taskIdConsumer,
+                                                              String warning) throws Exception {
+        String replacementHref = exportDingtalkTopLevelFile(
+                operatorId, documentDirectory, docName, dentryUuid, targetFormat, taskIdConsumer);
+        return topLevelAttachmentResult(docName, replacementHref, warning);
+    }
+
+    private MarkdownConversionResult topLevelAttachmentResult(String docName, String replacementHref, String warning) {
+        String fileName = replacementHref.substring(replacementHref.lastIndexOf('/') + 1);
+        String markdown = "# " + docName + "\n\n[" + fileName + "](" + replacementHref + ")\n";
+        List<String> warnings = List.of(warning);
+        return new MarkdownConversionResult(markdown, 0, warnings);
     }
 
     private String exportMarkdown(String operatorId, String dentryUuid, Consumer<String> taskIdConsumer) throws Exception {
@@ -200,6 +348,7 @@ public class DingtalkDocumentExportWorker {
                                             String label,
                                             String dentryUuid) throws Exception {
         Path referenceDirectory = documentDirectory.resolve("references").resolve(SafePathUtil.sanitizeName(label));
+        writer.prepareDocumentDirectory(referenceDirectory);
         visitingDentryUuids.add(dentryUuid);
         try {
             var referenced = exportDocumentContent(operatorId, dentryUuid, label, referenceDirectory, taskId -> {
@@ -225,11 +374,31 @@ public class DingtalkDocumentExportWorker {
                                                     String label,
                                                     String dentryUuid,
                                                     Exception sourceException) throws Exception {
+        return exportDingtalkAttachmentFromHint(operatorId, documentDirectory, label, dentryUuid, sourceException, taskId -> {
+        });
+    }
+
+    private String exportDingtalkAttachmentFromHint(String operatorId,
+                                                    Path documentDirectory,
+                                                    String label,
+                                                    String dentryUuid,
+                                                    Exception sourceException,
+                                                    Consumer<String> taskIdConsumer) throws Exception {
         String targetFormat = extractExportFormatHint(sourceException.getMessage());
         if (targetFormat == null) {
             return null;
         }
+        return exportDingtalkAttachment(operatorId, documentDirectory, label, dentryUuid, targetFormat, taskIdConsumer);
+    }
+
+    private String exportDingtalkAttachment(String operatorId,
+                                            Path documentDirectory,
+                                            String label,
+                                            String dentryUuid,
+                                            String targetFormat,
+                                            Consumer<String> taskIdConsumer) throws Exception {
         var submitResult = dingtalkClient.submitExport(operatorId, dentryUuid, targetFormat);
+        taskIdConsumer.accept(submitResult.taskId());
         String downloadUrl = submitResult.downloadUrl() != null
                 ? submitResult.downloadUrl()
                 : waitForDownloadUrl(operatorId, submitResult.taskId());
@@ -240,6 +409,43 @@ public class DingtalkDocumentExportWorker {
         fileName = uniqueFileName(attachmentsDirectory, fileName);
         dingtalkClient.downloadFile(downloadUrl, attachmentsDirectory.resolve(fileName));
         return "attachments/" + fileName;
+    }
+
+    private String exportDingtalkTopLevelFile(String operatorId,
+                                              Path documentDirectory,
+                                              String label,
+                                              String dentryUuid,
+                                              String targetFormat,
+                                              Consumer<String> taskIdConsumer) throws Exception {
+        var submitResult = dingtalkClient.submitExport(operatorId, dentryUuid, targetFormat);
+        taskIdConsumer.accept(submitResult.taskId());
+        String downloadUrl = submitResult.downloadUrl() != null
+                ? submitResult.downloadUrl()
+                : waitForDownloadUrl(operatorId, submitResult.taskId());
+
+        String fileName = attachmentFileNameWithExtension(label, targetFormat);
+        dingtalkClient.downloadFile(downloadUrl, documentDirectory.resolve(fileName));
+        return fileName;
+    }
+
+    private String directAttachmentFormat(String docName) {
+        String extension = extensionOf(docName);
+        if (extension == null) {
+            return null;
+        }
+        return switch (extension) {
+            case ".xlsx" -> "xlsx";
+            case ".xls" -> "xls";
+            case ".axls" -> "xlsx";
+            case ".csv" -> "csv";
+            case ".pdf" -> "pdf";
+            case ".ppt" -> "ppt";
+            case ".pptx" -> "pptx";
+            case ".zip" -> "zip";
+            case ".rar" -> "rar";
+            case ".7z" -> "7z";
+            default -> null;
+        };
     }
 
     private String extractDentryUuid(String href) {
@@ -292,7 +498,14 @@ public class DingtalkDocumentExportWorker {
     private String attachmentFileNameWithExtension(String label, String extension) {
         String safeLabel = SafePathUtil.sanitizeName(label);
         String normalizedExtension = extension.startsWith(".") ? extension.toLowerCase(Locale.ROOT) : "." + extension.toLowerCase(Locale.ROOT);
-        return extensionOf(safeLabel) == null ? safeLabel + normalizedExtension : safeLabel;
+        String existingExtension = extensionOf(safeLabel);
+        if (existingExtension == null) {
+            return safeLabel + normalizedExtension;
+        }
+        if (".axls".equals(existingExtension) && ".xlsx".equals(normalizedExtension)) {
+            return safeLabel.substring(0, safeLabel.length() - existingExtension.length()) + normalizedExtension;
+        }
+        return safeLabel;
     }
 
     private String fileNameFromHref(String href) {

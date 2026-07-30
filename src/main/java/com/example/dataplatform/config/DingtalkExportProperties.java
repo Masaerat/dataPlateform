@@ -9,9 +9,16 @@ public class DingtalkExportProperties {
     private String appKey;
     private String appSecret;
     private String operatorId;
+    private int jobConcurrency = 2;
     private int exportConcurrency = 3;
     private int exportPollIntervalSeconds = 2;
     private int exportPollTimeoutSeconds = 300;
-    private int exportMaxRetryCount = 0;
+    private int httpConnectTimeoutSeconds = 10;
+    private int httpReadTimeoutSeconds = 120;
+    private int exportMaxRetryCount = 2;
+    private int retryInitialDelaySeconds = 3;
+    private int retryMaxDelaySeconds = 30;
+    private int documentTimeoutSeconds = 600;
+    private int jobTimeoutSeconds = 7200;
     private String tempDirectory = System.getProperty("java.io.tmpdir") + "/data-platform-dingtalk";
 }

@@ -34,8 +34,15 @@ dingtalk:
     app-key: dingqcdzja07c8rpmgel
     app-secret: rzt5HmNKEBpI8ofZuVyM3mXQ_WlfhWZs_RKafGGU8NbncK83Y7VV_hHwMfAlL6vr
     operator-id: IiSY5Biig631eySFZxh6EmLAiEiE
+    job-concurrency: ${DINGTALK_JOB_CONCURRENCY:2}
     export-concurrency: ${DINGTALK_EXPORT_CONCURRENCY:3}
     export-poll-interval-seconds: ${DINGTALK_EXPORT_POLL_INTERVAL_SECONDS:2}
     export-poll-timeout-seconds: ${DINGTALK_EXPORT_POLL_TIMEOUT_SECONDS:300}
-    export-max-retry-count: ${DINGTALK_EXPORT_MAX_RETRY_COUNT:0}
+    http-connect-timeout-seconds: ${DINGTALK_HTTP_CONNECT_TIMEOUT_SECONDS:10}
+    http-read-timeout-seconds: ${DINGTALK_HTTP_READ_TIMEOUT_SECONDS:120}
+    export-max-retry-count: ${DINGTALK_EXPORT_MAX_RETRY_COUNT:2}
+    retry-initial-delay-seconds: ${DINGTALK_RETRY_INITIAL_DELAY_SECONDS:3}
+    retry-max-delay-seconds: ${DINGTALK_RETRY_MAX_DELAY_SECONDS:30}
+    document-timeout-seconds: ${DINGTALK_DOCUMENT_TIMEOUT_SECONDS:600}
+    job-timeout-seconds: ${DINGTALK_JOB_TIMEOUT_SECONDS:7200}
     temp-directory: ${DINGTALK_TEMP_DIRECTORY:${java.io.tmpdir}/data-platform-dingtalk}
