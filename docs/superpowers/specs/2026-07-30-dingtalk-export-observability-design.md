@@ -1,19 +1,19 @@
-# DingTalk Export Observability Design
+# 钉钉导出日志可观测性设计
 
-## Goal
+## 目标
 
-Add useful console logging for the DingTalk Markdown export module so failures can be diagnosed from the application logs without adding noisy logs to every method.
+为钉钉 Markdown 导出模块增加有用的控制台日志，让排查问题时可以从应用日志里定位关键链路，同时避免在每个方法里都加入低价值日志。
 
-The logs should answer these questions:
+日志需要回答这些问题：
 
-- Which export job was created, started, completed, or failed?
-- Which document failed or retried?
-- Which external DingTalk operation failed or timed out?
-- How many documents were collected, skipped, exported, and failed?
+- 哪个导出任务被创建、开始、完成或失败？
+- 哪个文档失败了，是否发生过重试？
+- 哪个外部钉钉操作失败或超时？
+- 本次任务收集、跳过、导出成功、导出失败的文档数量分别是多少？
 
-## Scope
+## 范围
 
-In scope:
+本次覆盖：
 
 - `DingtalkMarkdownExportController`
 - `DingtalkMarkdownExportServiceImpl`
@@ -22,113 +22,113 @@ In scope:
 - `DingtalkDocumentCollector`
 - `DingtalkWikiPathResolver`
 - `DingtalkHttpClient`
-- logging configuration in `application.yml`
+- `application.yml` 中的日志配置
 
-Out of scope:
+本次不做：
 
-- Logging every mapper call.
-- Enabling MyBatis SQL logs by default.
-- Logging secrets, access tokens, full download URLs, or DingTalk app credentials.
-- Changing export behavior, retry behavior, or API responses.
+- 不给每个 Mapper 调用都加日志。
+- 不默认开启 MyBatis SQL 日志，避免控制台刷屏。
+- 不打印密钥、访问令牌、完整下载地址或钉钉应用凭证。
+- 不改变导出行为、重试行为或接口返回结构。
 
-## Approach
+## 方案
 
-Use Lombok `@Slf4j`, which is already available through the project dependencies.
+使用项目已经引入的 Lombok `@Slf4j` 增加日志。
 
-Default application logs stay at `INFO` for `com.example.dataplatform`. More detailed module diagnostics are implemented with `DEBUG` logs so they can be enabled when needed without changing code.
+默认 `com.example.dataplatform` 包保持 `INFO` 级别，保证控制台能看到关键任务生命周期。更细的模块诊断日志放到 `DEBUG`，需要深入排查时通过配置打开，不需要改代码。
 
-## Log Levels
+## 日志级别
 
-`INFO`:
+`INFO`：
 
-- API create request accepted.
-- Export job created.
-- Export job started.
-- Documents collected and export plan created.
-- Export job finished with final counts.
-- Single document export succeeded when this is valuable for tracing job progress.
+- 接口收到创建导出任务请求。
+- 导出任务创建成功。
+- 导出任务开始执行。
+- 文档收集完成并生成导出计划。
+- 导出任务结束，并输出最终统计。
+- 单个文档导出成功时，在对任务进度有帮助的位置记录。
 
-`WARN`:
+`WARN`：
 
-- Retriable document export failure.
-- Referenced document or attachment export fallback.
-- DingTalk export task returns a failed status.
-- Stale running documents are marked failed.
+- 文档导出发生可重试失败。
+- 引用文档或附件导出走降级兜底。
+- 钉钉导出任务返回失败状态。
+- 超时未结束的运行中文档被标记失败。
 
-`ERROR`:
+`ERROR`：
 
-- Export job fails unexpectedly.
-- Single document exhausts all retries.
-- DingTalk HTTP call fails after receiving an invalid or unsuccessful response.
+- 导出任务发生非预期失败。
+- 单个文档重试耗尽后仍失败。
+- 钉钉 HTTP 调用收到异常响应或解析失败，且影响当前业务操作。
 
-`DEBUG`:
+`DEBUG`：
 
-- Job query requests.
-- Parsed wiki path and resolved workspace or folder identifiers.
-- Batch document insert sizes.
-- Per-document export attempt start.
-- DingTalk submit, poll, download, and response status details that do not expose secrets.
-- Sync state upsert counts.
+- 查询任务详情请求。
+- Wiki 路径解析结果、工作区或目录解析结果。
+- 批量插入文档的批次大小。
+- 单文档每次导出尝试开始。
+- 钉钉提交导出、轮询、下载、响应状态等不包含敏感信息的细节。
+- 同步状态更新数量。
 
-## Log Context
+## 日志上下文
 
-Job-level logs include:
+任务级日志包含：
 
 - `jobId`
 - `wikiPath`
 - `workspaceName`
 - `includeSubfolders`
 - `outputDirectory`
-- document counts where available
+- 可用时包含文档数量统计
 
-Document-level logs include:
+文档级日志包含：
 
 - `jobId`
 - `dentryUuid`
 - `docName`
-- attempt number
-- status
-- local output path where useful
+- 重试次数或尝试次数
+- 当前状态
+- 有排查价值时包含本地输出路径
 
-DingTalk client logs include:
+钉钉客户端日志包含：
 
-- operation name
-- HTTP method or endpoint category
-- DingTalk task id when available
-- response code or error code
+- 操作名称
+- HTTP 方法或接口类别
+- 可用时包含钉钉 taskId
+- 响应码或错误码
 
-Sensitive values must not be logged:
+禁止打印：
 
 - `appSecret`
 - access token
-- full download URL
-- request authorization data
+- 完整下载 URL
+- 请求鉴权信息
 
-## Configuration
+## 配置
 
-Add logging configuration to `application.yml`:
+在 `application.yml` 增加日志配置：
 
-- Console pattern includes timestamp, level, thread, logger, and message.
-- `com.example.dataplatform` defaults to `INFO`.
-- `com.example.dataplatform.dingtalk` can be overridden with an environment variable to `DEBUG`.
+- 控制台格式包含时间、级别、线程、logger 和消息。
+- `com.example.dataplatform` 默认 `INFO`。
+- `com.example.dataplatform.dingtalk` 支持通过环境变量切换到 `DEBUG`。
 
-Example behavior:
+预期效果：
 
-- Normal run: important job lifecycle logs appear.
-- Debug run: set an environment variable to show detailed DingTalk export diagnostics.
+- 普通运行时：能看到关键任务生命周期日志。
+- 深度排查时：设置环境变量后能看到更详细的钉钉导出诊断日志。
 
-## Error Handling
+## 错误处理
 
-The logging enhancement does not change exception handling. Existing exceptions still drive job and document status updates.
+本次日志增强不改变异常处理流程。现有异常仍然负责驱动任务和文档状态更新。
 
-When logging caught exceptions:
+记录捕获异常时遵循：
 
-- Use stack traces for task-level unexpected failures and final document failures.
-- Use concise warning messages for retries to avoid repeated noisy stack traces.
-- Keep the original exception object at the final failure log point.
+- 任务级非预期失败、文档最终失败记录堆栈。
+- 重试过程只记录简洁 `WARN`，避免重复堆栈刷屏。
+- 最终失败点保留原始异常对象，便于定位根因。
 
-## Testing
+## 测试
 
-Run the existing Maven test suite after implementation.
+实现后运行现有 Maven 测试套件。
 
-Add or update focused tests only if the implementation changes behavior. Since this design only adds logs and configuration, existing behavior tests should remain sufficient unless a class requires structural changes to expose safe logging helpers.
+如果实现只增加日志和配置，不改变行为，则不额外新增行为测试；如果为了安全日志或配置引入了可测试的辅助逻辑，再补充针对性测试。
