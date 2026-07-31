@@ -1,41 +1,41 @@
-# Document Delivery Module Design
+# 文档交付模块设计
 
-## Goal
+## 目标
 
-Build a Document Delivery module that lets an external caller provide a document directory path and receive the corresponding exported documents as a downloadable package.
+新增文档交付模块，用于让外部调用方传入一个文档目录路径，并拿到该目录下对应文档的可下载交付包。
 
-The first version supports DingTalk Wiki paths only, but the public API and internal module boundaries should not be tightly coupled to DingTalk. Future modules such as Wiki classification, document indexing, and RAG ingestion should be able to reuse the same document source, catalog, and delivery boundaries.
+第一版只支持钉钉 Wiki 路径，但对外接口和内部模块边界不要和钉钉强绑定。后续如果继续建设 Wiki 分类、文档索引、RAG 入库，可以复用这套文档来源、目录解析和交付边界。
 
-## First Version Scope
+## 第一版范围
 
-In scope:
+本期包含：
 
-- Create a document delivery task from a source path.
-- Resolve and validate the source path.
-- Reuse the existing DingTalk Markdown export module to ensure documents are available locally.
-- Package successful local document exports into a zip file.
-- Query delivery task status.
-- Download the generated zip file.
-- Persist delivery task status and package metadata.
+- 根据来源路径创建文档交付任务。
+- 解析并校验来源路径。
+- 复用现有钉钉 Markdown 导出模块，确保文档已经落到本地。
+- 将本地已成功导出的文档打包成 zip。
+- 查询交付任务状态。
+- 下载生成好的 zip 文件。
+- 持久化交付任务状态和交付包元数据。
 
-Out of scope:
+本期不包含：
 
-- Wiki classification.
-- RAG chunking, embedding, retrieval, or indexing.
-- Full-text search.
-- User-facing frontend pages.
-- Permission and tenant isolation.
-- Scheduled package cleanup. The table should reserve expiration fields, but automatic cleanup can be implemented later.
+- Wiki 分类。
+- RAG 切片、向量化、检索或索引。
+- 全文搜索。
+- 前端页面。
+- 权限和租户隔离。
+- 定时清理交付包。表结构可以预留过期字段，自动清理后续再实现。
 
-## Public API
+## 对外接口
 
-### Create Delivery Task
+### 创建交付任务
 
 ```http
 POST /api/document-deliveries
 ```
 
-Request body:
+请求体：
 
 ```json
 {
@@ -45,19 +45,19 @@ Request body:
 }
 ```
 
-Fields:
+字段说明：
 
-- `path`: required. The source directory path entered by the caller. In v1 this is a DingTalk Wiki path.
-- `includeSubfolders`: optional, default `true`. Whether to include nested folders.
-- `refreshPolicy`: optional, default `REFRESH_IF_STALE`. Controls how local exported files are reused or refreshed.
+- `path`：必填。调用方传入的来源目录路径。第一版表示钉钉 Wiki 路径。
+- `includeSubfolders`：选填，默认 `true`。是否包含子目录。
+- `refreshPolicy`：选填，默认 `REFRESH_IF_STALE`。控制本地导出文件的复用或刷新策略。
 
-Supported refresh policies:
+支持的刷新策略：
 
-- `USE_CACHE`: use existing local files only. Do not trigger a remote export.
-- `REFRESH_IF_STALE`: refresh documents when remote metadata changed or local files are missing.
-- `FORCE_REFRESH`: force a new export before packaging.
+- `USE_CACHE`：只使用已有本地文件，不主动触发远程导出。
+- `REFRESH_IF_STALE`：远程元数据变化或本地文件缺失时重新导出。
+- `FORCE_REFRESH`：打包前强制重新导出。
 
-Response:
+响应：
 
 ```json
 {
@@ -66,17 +66,17 @@ Response:
   "path": "知识库名称/目录A/目录B",
   "sourceType": "DINGTALK_WIKI",
   "downloadUrl": null,
-  "message": "Document delivery task created."
+  "message": "文档交付任务已创建。"
 }
 ```
 
-### Query Delivery Task
+### 查询交付任务
 
 ```http
 GET /api/document-deliveries/{deliveryId}
 ```
 
-Response:
+响应：
 
 ```json
 {
@@ -91,45 +91,45 @@ Response:
   "totalDocs": 20,
   "exportedDocs": 18,
   "failedDocs": 2,
-  "message": "Package generated with 18 successful documents and 2 failed documents."
+  "message": "交付包已生成，包含 18 个成功文档，2 个文档导出失败。"
 }
 ```
 
-### Download Delivery Package
+### 下载交付包
 
 ```http
 GET /api/document-deliveries/{deliveryId}/download
 ```
 
-Success response:
+成功响应：
 
 ```text
 Content-Type: application/zip
 Content-Disposition: attachment; filename="del_20260731143000_ab12cd.zip"
 ```
 
-If the package is not ready:
+如果交付包还没准备好，返回业务错误：
 
 ```json
 {
   "code": "DOCUMENT_DELIVERY_NOT_READY",
-  "message": "Document delivery package is not ready."
+  "message": "文档交付包尚未准备完成。"
 }
 ```
 
-## Status Model
+## 状态模型
 
-Delivery job statuses:
+交付任务状态：
 
-- `PENDING`: task has been created.
-- `RESOLVING`: source path is being parsed and validated.
-- `EXPORTING`: documents are being exported or refreshed.
-- `PACKAGING`: local document files are being zipped.
-- `SUCCESS`: package is ready for download.
-- `FAILED`: task failed.
-- `EXPIRED`: package is expired. V1 reserves this state but does not need automatic cleanup.
+- `PENDING`：任务已创建。
+- `RESOLVING`：正在解析和校验来源路径。
+- `EXPORTING`：正在导出或刷新文档。
+- `PACKAGING`：正在生成 zip。
+- `SUCCESS`：交付包已生成，可以下载。
+- `FAILED`：任务失败。
+- `EXPIRED`：交付包已过期。第一版预留状态，不要求实现自动过期。
 
-Status transitions:
+状态流转：
 
 ```text
 PENDING -> RESOLVING -> EXPORTING -> PACKAGING -> SUCCESS
@@ -140,15 +140,15 @@ PENDING -> RESOLVING -> EXPORTING -> PACKAGING -> SUCCESS
 SUCCESS -> EXPIRED
 ```
 
-## Module Structure
+## 模块结构
 
-Add a new package:
+新增包：
 
 ```text
 com.example.dataplatform.documentdelivery
 ```
 
-Suggested structure:
+建议结构：
 
 ```text
 controller
@@ -183,88 +183,88 @@ mapper
   DocumentDeliveryJobMapper
 ```
 
-## Responsibilities
+## 职责划分
 
 ### DocumentDeliveryController
 
-Owns the HTTP boundary.
+负责 HTTP 边界。
 
-It should:
+它应该负责：
 
-- Validate request DTOs.
-- Call `DocumentDeliveryService`.
-- Return create, query, and download responses.
+- 校验请求 DTO。
+- 调用 `DocumentDeliveryService`。
+- 返回创建、查询和下载响应。
 
-It should not:
+它不应该负责：
 
-- Call DingTalk APIs directly.
-- Read local files directly except through a service-provided download result.
-- Contain packaging logic.
+- 直接调用钉钉 API。
+- 直接读取本地文件，除非通过服务层提供的下载结果。
+- 包含 zip 打包逻辑。
 
 ### DocumentDeliveryService
 
-Owns the delivery workflow.
+负责交付任务总编排。
 
-It should:
+它应该负责：
 
-- Generate `deliveryId`.
-- Persist `document_delivery_job`.
-- Start asynchronous delivery execution.
-- Move the delivery job through resolving, exporting, packaging, success, and failed states.
-- Expose query and download operations.
+- 生成 `deliveryId`。
+- 持久化 `document_delivery_job`。
+- 启动异步交付流程。
+- 推进交付任务经过解析、导出、打包、成功或失败等状态。
+- 对外提供查询和下载能力。
 
 ### DocumentPathResolveService
 
-Owns source path resolution.
+负责来源路径解析。
 
-In v1 the implementation is `DingtalkWikiDocumentPathResolveService`, which should reuse:
+第一版实现为 `DingtalkWikiDocumentPathResolveService`，内部复用：
 
 - `WikiPathParser`
 - `DingtalkWikiPathResolver`
 
-It should return a resolved source object containing:
+它应该返回一个解析结果，至少包含：
 
 - `sourceType`
 - `workspaceName`
 - `folderPath`
-- DingTalk folder node identity
-- normalized path
+- 钉钉目录节点标识
+- 规范化后的路径
 
 ### DingtalkMarkdownExportService
 
-The delivery module should reuse the existing DingTalk export module instead of duplicating export logic.
+文档交付模块应复用现有钉钉导出模块，不重复实现导出逻辑。
 
-It remains responsible for:
+现有钉钉导出模块继续负责：
 
-- collecting DingTalk documents,
-- deciding whether documents need export,
-- downloading and writing files locally,
-- maintaining `dingtalk_export_job`,
-- maintaining `dingtalk_export_document`,
-- maintaining `dingtalk_document_sync_state`.
+- 收集钉钉文档。
+- 判断文档是否需要导出。
+- 下载并写入本地文件。
+- 维护 `dingtalk_export_job`。
+- 维护 `dingtalk_export_document`。
+- 维护 `dingtalk_document_sync_state`。
 
 ### DocumentPackageService
 
-Owns package generation.
+负责交付包生成。
 
-It should:
+它应该负责：
 
-- Query successful or skipped exported documents for an export job.
-- Collect each document's `localPath`.
-- Verify paths exist before packaging.
-- Generate one zip under a package directory such as:
+- 查询某个导出任务下成功或跳过的文档。
+- 收集每个文档的 `localPath`。
+- 打包前确认本地路径存在。
+- 在交付包目录下生成一个 zip，例如：
 
 ```text
 <outputDirectory>/.packages/<deliveryId>.zip
 ```
 
-- Preserve relative paths inside the zip.
-- Add a failure report when some documents failed.
-- Return package path and size.
+- 保留 zip 内部的相对目录结构。
+- 当部分文档失败时，在 zip 内增加失败清单。
+- 返回交付包路径和文件大小。
 
-## Persistence
+## 数据持久化
 
-Add a Flyway migration for:
+新增 Flyway 迁移：
 
 ```sql
 CREATE TABLE document_delivery_job (
@@ -296,43 +296,43 @@ CREATE INDEX idx_document_delivery_created_at ON document_delivery_job (created_
 CREATE INDEX idx_document_delivery_export_job ON document_delivery_job (export_job_id);
 ```
 
-## Execution Flow
+## 执行流程
 
-1. External caller sends `POST /api/document-deliveries`.
-2. The controller validates the request.
-3. `DocumentDeliveryService` creates a `document_delivery_job` row with status `PENDING`.
-4. The service starts an asynchronous workflow.
-5. The workflow changes status to `RESOLVING`.
-6. The path resolver validates the source path and confirms that the DingTalk Wiki folder exists.
-7. The workflow changes status to `EXPORTING`.
-8. The workflow calls the existing DingTalk export service.
-9. The workflow waits for the export job to reach `SUCCESS`, `PARTIAL_SUCCESS`, or `FAILED`.
-10. If there are no successful or skipped documents with local files, the delivery job becomes `FAILED`.
-11. If there are packageable documents, the workflow changes status to `PACKAGING`.
-12. The package service creates the zip file.
-13. The delivery job is updated with `packagePath`, `packageSizeBytes`, document counts, and status `SUCCESS`.
-14. External caller downloads the zip through `GET /api/document-deliveries/{deliveryId}/download`.
+1. 外部调用方请求 `POST /api/document-deliveries`。
+2. Controller 校验请求参数。
+3. `DocumentDeliveryService` 创建 `document_delivery_job` 记录，状态为 `PENDING`。
+4. Service 启动异步工作流。
+5. 工作流将状态改为 `RESOLVING`。
+6. 路径解析器校验来源路径，并确认钉钉 Wiki 目录存在。
+7. 工作流将状态改为 `EXPORTING`。
+8. 工作流调用现有钉钉导出服务。
+9. 工作流等待导出任务进入 `SUCCESS`、`PARTIAL_SUCCESS` 或 `FAILED`。
+10. 如果没有任何成功或跳过且本地可用的文档，交付任务标记为 `FAILED`。
+11. 如果存在可打包文档，工作流将状态改为 `PACKAGING`。
+12. 打包服务生成 zip 文件。
+13. 交付任务更新 `packagePath`、`packageSizeBytes`、文档数量和状态 `SUCCESS`。
+14. 外部调用方通过 `GET /api/document-deliveries/{deliveryId}/download` 下载 zip。
 
-## Packaging Rules
+## 打包规则
 
-Package these document statuses:
+打包这些文档状态：
 
-- `SUCCESS`: documents exported in the current job.
-- `SKIPPED`: documents that were unchanged and already available locally.
+- `SUCCESS`：本次任务成功导出的文档。
+- `SKIPPED`：增量判断未变化，且本地文件已经存在的文档。
 
-Do not package:
+不打包这些状态：
 
 - `FAILED`
 - `PENDING`
 - `RUNNING`
 
-If some documents failed, include a generated report in the zip:
+如果存在部分失败文档，zip 内增加一个自动生成的失败清单：
 
 ```text
 _failed-documents.json
 ```
 
-Report shape:
+失败清单格式：
 
 ```json
 {
@@ -341,21 +341,21 @@ Report shape:
       "docName": "文档A",
       "sourcePath": ["目录A", "文档A"],
       "errorCode": "DINGTALK_EXPORT_TIMEOUT",
-      "errorMessage": "Export timed out."
+      "errorMessage": "导出超时。"
     }
   ]
 }
 ```
 
-If all documents failed, do not create a zip. Mark the delivery job as `FAILED`.
+如果所有文档都失败，不生成 zip，交付任务标记为 `FAILED`。
 
-## Refresh Policy Behavior
+## 刷新策略行为
 
 ### USE_CACHE
 
-Use local files already recorded in sync/export state.
+只使用同步状态或导出状态里已经记录的本地文件。
 
-If no usable local files exist, fail with:
+如果没有可用本地文件，任务失败，错误码为：
 
 ```text
 DOCUMENT_DELIVERY_CACHE_MISSING
@@ -363,26 +363,26 @@ DOCUMENT_DELIVERY_CACHE_MISSING
 
 ### REFRESH_IF_STALE
 
-Use the existing export module's incremental behavior.
+复用现有导出模块的增量判断能力。
 
-Documents that are unchanged and present locally should become `SKIPPED`.
-Documents that are changed or missing locally should be exported.
+远程未变化且本地存在的文档应进入 `SKIPPED`。
+远程已变化或本地缺失的文档应重新导出。
 
 ### FORCE_REFRESH
 
-Force the export module to re-export documents even if sync state says they are unchanged.
+即使同步状态显示文档未变化，也强制重新导出。
 
-If the current DingTalk export service does not yet support this behavior, v1 may accept the enum but return:
+如果现有钉钉导出服务暂时还不支持该能力，第一版可以先接受枚举值，但返回：
 
 ```text
 DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED
 ```
 
-or defer `FORCE_REFRESH` implementation to a later plan. The API should keep the enum for forward compatibility.
+也可以把 `FORCE_REFRESH` 的具体实现放到后续开发计划。接口保留这个枚举，方便后续兼容扩展。
 
-## Error Codes
+## 错误码
 
-Add delivery-specific error codes:
+新增文档交付相关错误码：
 
 - `DOCUMENT_DELIVERY_PATH_NOT_FOUND`
 - `DOCUMENT_DELIVERY_CACHE_MISSING`
@@ -394,61 +394,61 @@ Add delivery-specific error codes:
 - `DOCUMENT_DELIVERY_INVALID_STATUS`
 - `DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED`
 
-## Design Decisions
+## 关键设计决定
 
-### Use asynchronous delivery
+### 使用异步交付
 
-Directory delivery can involve path resolution, remote export, local file IO, and zip generation. A synchronous HTTP response can time out for large directories. V1 should follow the existing asynchronous export style.
+目录级交付会包含路径解析、远程导出、本地文件 IO 和 zip 生成。大目录下同步 HTTP 响应容易超时。第一版应沿用现有导出模块的异步任务风格。
 
-### Keep delivery separate from DingTalk export
+### 交付模块和钉钉导出模块分离
 
-The existing DingTalk module owns synchronization and local export. Document Delivery owns external-facing packaging and download. This keeps future source types and RAG ingestion from depending directly on DingTalk-specific controllers.
+现有钉钉模块负责同步和本地导出。文档交付模块负责对外交付、打包和下载。这样后续增加其他文档来源、分类或 RAG 入库时，不需要直接依赖钉钉 Controller。
 
-### Keep the public API generic
+### 对外接口保持通用
 
-Use:
+使用：
 
 ```http
 /api/document-deliveries
 ```
 
-instead of:
+而不是：
 
 ```http
 /api/dingtalk/document-packages
 ```
 
-The request can default to DingTalk Wiki internally in v1, while the module remains open to future document sources.
+第一版可以在内部默认来源为钉钉 Wiki，但模块形态要对未来其他文档来源开放。
 
-## Acceptance Criteria
+## 验收标准
 
-- A valid DingTalk Wiki directory path can create a delivery task.
-- The delivery task eventually reaches `SUCCESS` when at least one document is packageable.
-- The generated zip contains the exported directory files for successful and skipped documents.
-- The download endpoint streams the zip file with `application/zip`.
-- A missing source path fails with a clear business error.
-- A package request made before success returns `DOCUMENT_DELIVERY_NOT_READY`.
-- Partial export failures do not block delivery when at least one document is successful or skipped.
-- Full export failure marks delivery as `FAILED`.
-- Query response includes delivery id, status, source path, source type, export job id, document counts, package path, package size, and download URL.
-- Existing `/api/dingtalk/markdown-exports` behavior remains unchanged.
+- 输入一个有效钉钉 Wiki 目录路径，可以创建交付任务。
+- 当至少存在一个可打包文档时，交付任务最终进入 `SUCCESS`。
+- 生成的 zip 包含成功和跳过文档对应的本地导出文件。
+- 下载接口以 `application/zip` 返回文件流。
+- 来源路径不存在时，返回明确业务错误。
+- 交付包未完成时请求下载，返回 `DOCUMENT_DELIVERY_NOT_READY`。
+- 部分文档导出失败时，只要存在成功或跳过文档，交付任务仍可成功。
+- 全部文档导出失败时，交付任务进入 `FAILED`。
+- 查询响应包含 deliveryId、状态、来源路径、来源类型、导出任务 id、文档数量、交付包路径、交付包大小和下载地址。
+- 现有 `/api/dingtalk/markdown-exports` 行为保持不变。
 
-## Testing Plan
+## 测试计划
 
-Add focused tests for:
+新增重点测试：
 
-- Request validation.
-- Controller create/query/download behavior.
-- Path-not-found handling.
-- Delivery status transitions.
-- Export job success, partial success, and full failure handling.
-- Packaging `SUCCESS` and `SKIPPED` documents.
-- Failed document report generation.
-- Download before ready.
-- Download when package path is missing.
-- Mapper and Flyway migration coverage.
+- 请求参数校验。
+- Controller 创建、查询、下载行为。
+- 路径不存在处理。
+- 交付任务状态流转。
+- 导出任务成功、部分成功、全部失败处理。
+- 打包 `SUCCESS` 和 `SKIPPED` 文档。
+- 失败文档清单生成。
+- 交付包未完成时下载。
+- 交付包路径缺失时下载。
+- Mapper 和 Flyway 迁移覆盖。
 
-Run:
+验证命令：
 
 ```powershell
 E:\Maven\apache-maven-3.8.6\bin\mvn.cmd test
