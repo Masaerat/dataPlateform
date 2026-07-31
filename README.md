@@ -82,3 +82,4 @@ http://localhost:8080/v3/api-docs
 ## Documents
 
 - 项目框架大纲：`docs/project-outline.md`
+- 文档交付模块说明：`docs/dev/document-delivery-module.md`
