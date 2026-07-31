@@ -3,6 +3,9 @@ package com.example.dataplatform.config;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+/**
+ * 钉钉导出功能的外部化配置项。
+ */
 @Data
 @ConfigurationProperties(prefix = "dingtalk.export")
 public class DingtalkExportProperties {

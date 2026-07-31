@@ -4,6 +4,9 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 钉钉文档上一次成功导出的同步状态。
+ */
 @Data
 public class DingtalkDocumentSyncState {
     private Long id;

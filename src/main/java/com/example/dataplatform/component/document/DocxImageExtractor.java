@@ -14,9 +14,15 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+/**
+ * 从 DOCX 文件中提取图片资源到本地目录。
+ */
 @Component
 public class DocxImageExtractor {
     
+    /**
+     * 从 DOCX 文件中提取图片并返回相对路径。
+     */
     public List<String> extractImages(Path docxFile, Path documentOutputDirectory) {
         try {
             Path assetsDirectory = documentOutputDirectory.resolve("assets");
@@ -38,6 +44,9 @@ public class DocxImageExtractor {
         }
     }
 
+    /**
+     * 读取 DOCX 包中的图片资源。
+     */
     private List<DocxImage> readImages(Path docxFile) throws Exception {
         List<DocxImage> images = new ArrayList<>();
         try (InputStream inputStream = Files.newInputStream(docxFile);
@@ -52,17 +61,26 @@ public class DocxImageExtractor {
         return images;
     }
 
+    /**
+     * 读取输入流中的全部字节。
+     */
     private byte[] readAllBytes(InputStream inputStream) throws Exception {
         ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
         inputStream.transferTo(outputStream);
         return outputStream.toByteArray();
     }
 
+    /**
+     * 从 DOCX 图片资源名称中提取文件扩展名。
+     */
     private String extensionOf(String name) {
         int index = name.lastIndexOf('.');
         return index >= 0 ? name.substring(index) : ".bin";
     }
 
+    /**
+     * DOCX 压缩包中的图片资源内容。
+     */
     private record DocxImage(String sourceName, String extension, byte[] bytes) {
     }
 }

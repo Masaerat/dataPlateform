@@ -8,8 +8,14 @@ import io.swagger.v3.oas.models.info.License;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+/**
+ * OpenAPI 文档基础信息配置。
+ */
 @Configuration
 public class OpenApiConfig {
+    /**
+     * 构建数据平台的 OpenAPI 文档元信息。
+     */
     @Bean
     public OpenAPI dataPlatformOpenApi() {
         return new OpenAPI()

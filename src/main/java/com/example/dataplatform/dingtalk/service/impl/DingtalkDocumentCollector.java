@@ -10,16 +10,25 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * 递归采集钉钉知识库目录下的文档节点。
+ */
 @Slf4j
 @Service
 public class DingtalkDocumentCollector {
     private final DingtalkClient dingtalkClient;
 
+    /**
+     * 创建 DingtalkDocumentCollector 实例并注入所需依赖。
+     */
     public DingtalkDocumentCollector(DingtalkClient dingtalkClient) {
         this.dingtalkClient = dingtalkClient;
     }
 
     
+    /**
+     * 采集指定钉钉知识库目录下的文档列表。
+     */
     public List<CollectedDingtalkDocument> collect(String operatorId, ResolvedWikiFolder folder, boolean includeSubfolders) {
         log.debug("Collecting DingTalk documents, rootNodeId={}, folderPath={}, includeSubfolders={}",
                 folder.nodeId(), folder.folderPath(), includeSubfolders);
@@ -30,6 +39,9 @@ public class DingtalkDocumentCollector {
         return documents;
     }
 
+    /**
+     * 从指定节点开始分页采集文档，并按需递归子目录。
+     */
     private void collectUnder(String operatorId, String parentNodeId, List<String> currentPath,
                               boolean includeSubfolders, List<CollectedDingtalkDocument> documents) {
         String nextToken = null;

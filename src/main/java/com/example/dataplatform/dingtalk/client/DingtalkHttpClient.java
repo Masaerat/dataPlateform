@@ -27,6 +27,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 基于 Spring RestClient 的钉钉开放 API 客户端实现。
+ */
 @Slf4j
 @Component
 public class DingtalkHttpClient implements DingtalkClient {
@@ -36,6 +39,9 @@ public class DingtalkHttpClient implements DingtalkClient {
     private String cachedAccessToken;
     private Instant tokenExpiresAt = Instant.EPOCH;
 
+    /**
+     * 创建 DingtalkHttpClient 实例并注入所需依赖。
+     */
     public DingtalkHttpClient(DingtalkExportProperties properties) {
         this.properties = properties;
         var requestFactory = requestFactory(properties);
@@ -48,6 +54,9 @@ public class DingtalkHttpClient implements DingtalkClient {
                 .build();
     }
 
+    /**
+     * 分页查询当前操作者可访问的钉钉知识库空间。
+     */
     @Override
     public DingtalkNodePage<DingtalkWorkspace> listWorkspaces(String operatorId, String nextToken) {
         ensureConfigured();
@@ -66,6 +75,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         return new DingtalkNodePage<>(workspaces, readString(response, "nextToken"));
     }
 
+    /**
+     * 分页查询指定父节点下的钉钉知识库节点。
+     */
     @Override
     public DingtalkNodePage<DingtalkNode> listNodes(String operatorId, String parentNodeId, String nextToken) {
         ensureConfigured();
@@ -87,11 +99,17 @@ public class DingtalkHttpClient implements DingtalkClient {
         return new DingtalkNodePage<>(nodes, readString(response, "nextToken"));
     }
 
+    /**
+     * 提交钉钉 DOCX 格式导出任务。
+     */
     @Override
     public DingtalkExportSubmitResult submitDocxExport(String operatorId, String dentryUuid) {
         return submitExport(operatorId, dentryUuid, "docx");
     }
 
+    /**
+     * 提交指定格式的钉钉文档导出任务。
+     */
     @Override
     public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
         ensureConfigured();
@@ -103,6 +121,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         return new DingtalkExportSubmitResult(readString(response, "taskId"), readString(response, "downloadUrl"));
     }
 
+    /**
+     * 查询钉钉异步导出任务状态。
+     */
     @Override
     public DingtalkExportTaskResult queryExportTask(String operatorId, String taskId) {
         ensureConfigured();
@@ -115,6 +136,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         );
     }
 
+    /**
+     * 下载钉钉导出的文件到本地目标路径。
+     */
     @Override
     public void downloadFile(String downloadUrl, Path targetFile) {
         try {
@@ -136,6 +160,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         }
     }
 
+    /**
+     * 创建带连接和读取超时的 HTTP 请求工厂。
+     */
     private JdkClientHttpRequestFactory requestFactory(DingtalkExportProperties properties) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(Math.max(1, properties.getHttpConnectTimeoutSeconds())))
@@ -145,6 +172,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         return requestFactory;
     }
 
+    /**
+     * 校验钉钉应用凭证是否已经完成配置。
+     */
     private void ensureConfigured() {
         if (properties.getAppKey() == null || properties.getAppKey().isBlank()
                 || properties.getAppSecret() == null || properties.getAppSecret().isBlank()) {
@@ -152,6 +182,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         }
     }
 
+    /**
+     * 获取可用的钉钉访问令牌，优先复用未过期的缓存令牌。
+     */
     private String accessToken() {
         if (cachedAccessToken != null && Instant.now().isBefore(tokenExpiresAt.minusSeconds(60))) {
             log.debug("Using cached DingTalk access token, expiresAt={}", tokenExpiresAt);
@@ -170,6 +203,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         return cachedAccessToken;
     }
 
+    /**
+     * 查询任务状态或调用 GET API。
+     */
     private Map<String, Object> get(String uri) {
         String api = safeApiName(uri);
         try {
@@ -188,6 +224,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         }
     }
 
+    /**
+     * 调用钉钉 POST API 并记录安全日志。
+     */
     private Map<String, Object> post(String uri, Map<String, Object> body) {
         String api = safeApiName(uri);
         try {
@@ -231,6 +270,9 @@ public class DingtalkHttpClient implements DingtalkClient {
                 .replaceAll("https?://[^\\s\"']+", "<redacted-url>");
     }
 
+    /**
+     * 从响应对象中读取列表字段。
+     */
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> readList(Map<String, Object> source, String... keys) {
         if (source == null) {
@@ -245,6 +287,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         return List.of();
     }
 
+    /**
+     * 按候选字段名从响应对象中读取字符串。
+     */
     private String readString(Map<String, Object> source, String... keys) {
         if (source == null) {
             return null;
@@ -258,6 +303,9 @@ public class DingtalkHttpClient implements DingtalkClient {
         return null;
     }
 
+    /**
+     * 从响应字段中解析本地日期时间。
+     */
     private LocalDateTime readDateTime(Map<String, Object> source, String... keys) {
         String value = readString(source, keys);
         if (value == null || value.isBlank()) {

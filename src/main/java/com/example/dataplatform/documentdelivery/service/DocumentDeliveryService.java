@@ -5,6 +5,9 @@ import com.example.dataplatform.documentdelivery.domain.internal.DocumentDeliver
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobResponse;
 
+/**
+ * 文档交付服务接口。
+ */
 public interface DocumentDeliveryService {
     DocumentDeliveryCreateResponse create(DocumentDeliveryCreateRequest request);
 

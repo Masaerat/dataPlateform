@@ -5,6 +5,9 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 钉钉导出任务中的单篇文档执行记录。
+ */
 @Data
 public class DingtalkExportDocument {
     private Long id;

@@ -33,6 +33,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
+/**
+ * 钉钉知识库 Markdown 导出任务的编排服务实现。
+ */
 @Slf4j
 @Service
 public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExportService {
@@ -52,6 +55,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
     private final ObjectMapper objectMapper;
     private final DingtalkExportProperties properties;
 
+    /**
+     * 创建 DingtalkMarkdownExportServiceImpl 实例并注入所需依赖。
+     */
     public DingtalkMarkdownExportServiceImpl(DingtalkExportJobMapper jobMapper,
                                              DingtalkExportDocumentMapper documentMapper,
                                              WikiPathParser pathParser,
@@ -76,6 +82,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         this.properties = properties;
     }
 
+    /**
+     * 创建任务并触发异步处理流程。
+     */
     @Override
     public DingtalkMarkdownExportCreateResponse create(DingtalkMarkdownExportCreateRequest request) {
         var parsed = pathParser.parse(request.getWikiPath());
@@ -109,6 +118,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         return new DingtalkMarkdownExportCreateResponse(jobId, DingtalkExportJobStatus.PENDING);
     }
 
+    /**
+     * 查询任务状态或调用 GET API。
+     */
     @Override
     public DingtalkMarkdownExportJobResponse get(String jobId) {
         DingtalkExportJob job = jobMapper.findByJobId(jobId);
@@ -136,6 +148,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         return response;
     }
 
+    /**
+     * 执行钉钉导出任务的采集、计划、调度和收尾流程。
+     */
     private void runJob(String jobId) {
         DingtalkExportJob job = jobMapper.findByJobId(jobId);
         LocalDateTime startedAt = LocalDateTime.now();
@@ -190,6 +205,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         }
     }
 
+    /**
+     * 分批写入导出文档明细，避免单次批量过大。
+     */
     private void insertDocumentsInBatches(List<DingtalkExportDocument> documents) {
         for (int start = 0; start < documents.size(); start += DOCUMENT_INSERT_BATCH_SIZE) {
             int end = Math.min(start + DOCUMENT_INSERT_BATCH_SIZE, documents.size());
@@ -199,6 +217,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         }
     }
 
+    /**
+     * 将增量导出计划转换为导出文档明细记录。
+     */
     private DingtalkExportDocument toDocument(String jobId, DingtalkDocumentExportPlan plan, LocalDateTime now) {
         CollectedDingtalkDocument collectedDocument = plan.document();
         DingtalkExportDocument document = new DingtalkExportDocument();
@@ -217,6 +238,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         return document;
     }
 
+    /**
+     * 把成功导出的文档写入同步状态表。
+     */
     private void updateSyncStateForSuccessfulDocuments(DingtalkExportJob job) {
         LocalDateTime now = LocalDateTime.now();
         int upserted = 0;
@@ -242,6 +266,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         log.debug("Updated DingTalk document sync states, jobId={}, upsertedCount={}", job.getJobId(), upserted);
     }
 
+    /**
+     * 统计文档结果并结束导出任务。
+     */
     private void finishJob(DingtalkExportJob job) {
         List<DingtalkExportDocument> documents = documentMapper.findByJobId(job.getJobId());
         int success = (int) documents.stream()
@@ -263,6 +290,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
                 job.getJobId(), job.getStatus(), job.getTotalDocs(), job.getExportedDocs(), job.getFailedDocs());
     }
 
+    /**
+     * 将超过任务超时时间仍处于活跃状态的文档标记为失败。
+     */
     private void failStaleActiveDocuments(DingtalkExportJob job) {
         LocalDateTime deadline = LocalDateTime.now().minusSeconds(properties.getJobTimeoutSeconds());
         for (DingtalkExportDocument document : documentMapper.findActiveDocumentsStartedBefore(job.getJobId(), deadline)) {
@@ -276,6 +306,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         }
     }
 
+    /**
+     * 根据成功和失败数量计算任务最终状态。
+     */
     private DingtalkExportJobStatus finalStatus(int success, int failed) {
         if (failed == 0) {
             return DingtalkExportJobStatus.SUCCESS;
@@ -283,12 +316,18 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         return success > 0 ? DingtalkExportJobStatus.PARTIAL_SUCCESS : DingtalkExportJobStatus.FAILED;
     }
 
+    /**
+     * 生成钉钉导出任务 ID。
+     */
     private String newJobId() {
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 6);
         return "exp_" + timestamp + "_" + suffix;
     }
 
+    /**
+     * 读取并校验钉钉操作者 ID 配置。
+     */
     private String resolveOperatorId() {
         String operatorId = properties.getOperatorId();
         if (operatorId == null || operatorId.isBlank()) {
@@ -297,6 +336,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         return operatorId.trim();
     }
 
+    /**
+     * 将路径片段列表序列化为 JSON 数组字符串。
+     */
     private String toJsonArray(List<String> values) {
         try {
             return objectMapper.writeValueAsString(values);
@@ -305,6 +347,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         }
     }
 
+    /**
+     * 将 JSON 数组字符串转换为路径片段列表。
+     */
     private List<String> fromJsonArray(String value) {
         if (value == null || value.isBlank()) {
             return List.of();

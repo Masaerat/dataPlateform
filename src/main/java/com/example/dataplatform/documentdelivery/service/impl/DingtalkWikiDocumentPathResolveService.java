@@ -10,12 +10,18 @@ import com.example.dataplatform.documentdelivery.domain.internal.ResolvedDocumen
 import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
 import org.springframework.stereotype.Service;
 
+/**
+ * 面向文档交付场景的钉钉知识库路径解析服务。
+ */
 @Service
 public class DingtalkWikiDocumentPathResolveService implements DocumentPathResolveService {
     private final WikiPathParser pathParser;
     private final DingtalkWikiPathResolver pathResolver;
     private final DingtalkExportProperties properties;
 
+    /**
+     * 创建 DingtalkWikiDocumentPathResolveService 实例并注入所需依赖。
+     */
     public DingtalkWikiDocumentPathResolveService(WikiPathParser pathParser,
                                                   DingtalkWikiPathResolver pathResolver,
                                                   DingtalkExportProperties properties) {
@@ -24,6 +30,9 @@ public class DingtalkWikiDocumentPathResolveService implements DocumentPathResol
         this.properties = properties;
     }
 
+    /**
+     * 解析业务路径并确认远端目录存在。
+     */
     @Override
     public ResolvedDocumentSource resolve(String path) {
         String operatorId = resolveOperatorId();
@@ -37,6 +46,9 @@ public class DingtalkWikiDocumentPathResolveService implements DocumentPathResol
         );
     }
 
+    /**
+     * 读取并校验钉钉操作者 ID 配置。
+     */
     private String resolveOperatorId() {
         String operatorId = properties.getOperatorId();
         if (operatorId == null || operatorId.isBlank()) {

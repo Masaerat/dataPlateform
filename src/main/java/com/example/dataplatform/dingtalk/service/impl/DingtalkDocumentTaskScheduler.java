@@ -20,6 +20,9 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * 按配置并发调度钉钉文档导出任务，并同步任务进度。
+ */
 @Slf4j
 @Service
 public class DingtalkDocumentTaskScheduler {
@@ -29,6 +32,9 @@ public class DingtalkDocumentTaskScheduler {
     private final DingtalkExportProgressService progressService;
     private final Duration documentTimeout;
 
+    /**
+     * 创建 DingtalkDocumentTaskScheduler 实例并注入所需依赖。
+     */
     @Autowired
     public DingtalkDocumentTaskScheduler(DingtalkExportDocumentMapper documentMapper,
                                                 DingtalkDocumentExportWorker worker,
@@ -39,6 +45,9 @@ public class DingtalkDocumentTaskScheduler {
                 Duration.ofSeconds(properties.getDocumentTimeoutSeconds()));
     }
 
+    /**
+     * 创建 DingtalkDocumentTaskScheduler 实例并注入所需依赖。
+     */
     public DingtalkDocumentTaskScheduler(DingtalkExportDocumentMapper documentMapper,
                                                 DingtalkDocumentExportWorker worker,
                                                 Executor executor,
@@ -54,6 +63,9 @@ public class DingtalkDocumentTaskScheduler {
     }
 
     
+    /**
+     * 并发处理指定任务下所有待导出的文档，并等待调度完成。
+     */
     public void process(String operatorId, String jobId, Path jobOutputRoot) {
         var pendingDocuments = documentMapper.findByJobIdAndStatus(jobId, DingtalkExportDocumentStatus.PENDING);
         log.info("Scheduling DingTalk export documents, jobId={}, pendingDocuments={}, outputRoot={}",
@@ -92,6 +104,9 @@ public class DingtalkDocumentTaskScheduler {
                 jobId, pendingDocuments.size());
     }
 
+    /**
+     * 在异步任务异常或超时时标记文档失败并刷新任务进度。
+     */
     private void markFailed(String jobId, com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument document, Throwable exception) {
         document.setStatus(DingtalkExportDocumentStatus.FAILED);
         document.setErrorCode(errorCode(exception));
@@ -110,6 +125,9 @@ public class DingtalkDocumentTaskScheduler {
         }
     }
 
+    /**
+     * 将异步异常转换为文档导出错误码。
+     */
     private String errorCode(Throwable exception) {
         Throwable cause = unwrap(exception);
         return cause instanceof TimeoutException
@@ -117,6 +135,9 @@ public class DingtalkDocumentTaskScheduler {
                 : ErrorCode.DINGTALK_EXPORT_FAILED.name();
     }
 
+    /**
+     * 将异步异常转换为可持久化的错误消息。
+     */
     private String errorMessage(Throwable exception) {
         Throwable cause = unwrap(exception);
         if (cause instanceof TimeoutException) {
@@ -125,6 +146,9 @@ public class DingtalkDocumentTaskScheduler {
         return cause.getMessage() == null ? cause.toString() : cause.getMessage();
     }
 
+    /**
+     * 展开 CompletableFuture 包装异常以获取真正的失败原因。
+     */
     private Throwable unwrap(Throwable exception) {
         Throwable current = exception;
         while (current.getCause() != null

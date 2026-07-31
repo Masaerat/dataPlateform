@@ -18,25 +18,40 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * 文档交付接口控制器。
+ */
 @RestController
 @RequestMapping("/api/document-deliveries")
 public class DocumentDeliveryController {
     private final DocumentDeliveryService deliveryService;
 
+    /**
+     * 创建 DocumentDeliveryController 实例并注入所需依赖。
+     */
     public DocumentDeliveryController(DocumentDeliveryService deliveryService) {
         this.deliveryService = deliveryService;
     }
 
+    /**
+     * 创建任务并触发异步处理流程。
+     */
     @PostMapping
     public DocumentDeliveryCreateResponse create(@Valid @RequestBody DocumentDeliveryCreateRequest request) {
         return deliveryService.create(request);
     }
 
+    /**
+     * 查询任务状态或调用 GET API。
+     */
     @GetMapping("/{deliveryId}")
     public DocumentDeliveryJobResponse get(@PathVariable String deliveryId) {
         return deliveryService.get(deliveryId);
     }
 
+    /**
+     * 返回已生成的文档交付 ZIP 下载响应。
+     */
     @GetMapping("/{deliveryId}/download")
     public ResponseEntity<Resource> download(@PathVariable String deliveryId) {
         DocumentDeliveryDownload download = deliveryService.download(deliveryId);

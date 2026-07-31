@@ -5,6 +5,9 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 钉钉 Markdown 导出任务的主记录。
+ */
 @Data
 public class DingtalkExportJob {
     private Long id;

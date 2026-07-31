@@ -36,6 +36,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
+/**
+ * 文档交付任务的创建、异步执行、打包和下载编排实现。
+ */
 @Slf4j
 @Service
 public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
@@ -53,6 +56,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
     private final Executor executor;
     private final DingtalkExportProperties properties;
 
+    /**
+     * 创建 DocumentDeliveryServiceImpl 实例并注入所需依赖。
+     */
     public DocumentDeliveryServiceImpl(DocumentDeliveryJobMapper deliveryJobMapper,
                                        DocumentPathResolveService pathResolveService,
                                        DingtalkMarkdownExportService exportService,
@@ -69,6 +75,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         this.properties = properties;
     }
 
+    /**
+     * 创建任务并触发异步处理流程。
+     */
     @Override
     public DocumentDeliveryCreateResponse create(DocumentDeliveryCreateRequest request) {
         if (request.getRefreshPolicy() == DocumentRefreshPolicy.FORCE_REFRESH) {
@@ -104,12 +113,18 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         );
     }
 
+    /**
+     * 查询任务状态或调用 GET API。
+     */
     @Override
     public DocumentDeliveryJobResponse get(String deliveryId) {
         DocumentDeliveryJob job = requireJob(deliveryId);
         return toResponse(job);
     }
 
+    /**
+     * 返回已生成的文档交付 ZIP 下载响应。
+     */
     @Override
     public DocumentDeliveryDownload download(String deliveryId) {
         DocumentDeliveryJob job = requireJob(deliveryId);
@@ -126,6 +141,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         return new DocumentDeliveryDownload(packagePath, packagePath.getFileName().toString(), job.getPackageSizeBytes());
     }
 
+    /**
+     * 执行文档交付的解析、导出、打包完整流程。
+     */
     private void runDelivery(DocumentDeliveryJob job) {
         try {
             mark(job, DocumentDeliveryStatus.RESOLVING, "正在解析文档路径。");
@@ -171,6 +189,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         }
     }
 
+    /**
+     * 把文档交付任务转换为钉钉 Markdown 导出请求。
+     */
     private DingtalkMarkdownExportCreateRequest toExportRequest(DocumentDeliveryJob job) {
         DingtalkMarkdownExportCreateRequest request = new DingtalkMarkdownExportCreateRequest();
         request.setWikiPath(job.getSourcePath());
@@ -179,6 +200,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         return request;
     }
 
+    /**
+     * 等待关联的钉钉导出任务结束。
+     */
     private DingtalkMarkdownExportJobResponse waitForExport(String exportJobId) throws InterruptedException {
         long deadline = System.currentTimeMillis() + properties.getJobTimeoutSeconds() * 1000L;
         while (true) {
@@ -194,12 +218,18 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         }
     }
 
+    /**
+     * 判断导出任务状态是否已经结束。
+     */
     private boolean isTerminal(DingtalkExportJobStatus status) {
         return status == DingtalkExportJobStatus.SUCCESS
                 || status == DingtalkExportJobStatus.PARTIAL_SUCCESS
                 || status == DingtalkExportJobStatus.FAILED;
     }
 
+    /**
+     * 更新文档交付任务的阶段状态和提示消息。
+     */
     private void mark(DocumentDeliveryJob job, DocumentDeliveryStatus status, String message) {
         LocalDateTime now = LocalDateTime.now();
         if (job.getStartedAt() == null) {
@@ -211,6 +241,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         deliveryJobMapper.update(job);
     }
 
+    /**
+     * 将任务标记为失败并记录错误信息。
+     */
     private void fail(DocumentDeliveryJob job, Exception exception) {
         if (exception instanceof BusinessException businessException) {
             fail(job, businessException.getErrorCode(), businessException.getMessage());
@@ -219,6 +252,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         fail(job, ErrorCode.DOCUMENT_DELIVERY_EXPORT_FAILED, exception.getMessage());
     }
 
+    /**
+     * 将任务标记为失败并记录错误信息。
+     */
     private void fail(DocumentDeliveryJob job, ErrorCode errorCode, String message) {
         job.setStatus(DocumentDeliveryStatus.FAILED);
         job.setErrorCode(errorCode.name());
@@ -231,6 +267,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
                 job.getDeliveryId(), errorCode, message);
     }
 
+    /**
+     * 查询文档交付任务，不存在时抛出业务异常。
+     */
     private DocumentDeliveryJob requireJob(String deliveryId) {
         DocumentDeliveryJob job = deliveryJobMapper.findByDeliveryId(deliveryId);
         if (job == null) {
@@ -239,6 +278,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         return job;
     }
 
+    /**
+     * 将持久化任务记录转换为接口响应对象。
+     */
     private DocumentDeliveryJobResponse toResponse(DocumentDeliveryJob job) {
         DocumentDeliveryJobResponse response = new DocumentDeliveryJobResponse();
         response.setDeliveryId(job.getDeliveryId());
@@ -261,6 +303,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         return response;
     }
 
+    /**
+     * 读取并校验文档交付输出目录配置。
+     */
     private String resolveOutputDirectory() {
         String outputDirectory = properties.getDeliveryOutputDirectory();
         if (outputDirectory == null || outputDirectory.isBlank()) {
@@ -269,15 +314,24 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         return outputDirectory.trim();
     }
 
+    /**
+     * 将可能为空的数量转换为零。
+     */
     private int valueOrZero(Integer value) {
         return value == null ? 0 : value;
     }
 
+    /**
+     * 生成文档交付成功后的用户提示消息。
+     */
     private String successMessage(DocumentPackageResult result) {
         return "交付包已生成，包含 " + result.packagedDocs()
                 + " 个成功文档，" + result.failedDocs() + " 个文档导出失败。";
     }
 
+    /**
+     * 生成文档交付任务 ID。
+     */
     private String newDeliveryId() {
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 6);

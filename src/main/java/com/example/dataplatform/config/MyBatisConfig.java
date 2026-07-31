@@ -8,5 +8,8 @@ import org.springframework.context.annotation.Configuration;
         "com.example.dataplatform.dingtalk.mapper",
         "com.example.dataplatform.documentdelivery.mapper"
 })
+/**
+ * MyBatis Mapper 扫描配置。
+ */
 public class MyBatisConfig {
 }

@@ -4,6 +4,9 @@ import com.example.dataplatform.documentdelivery.domain.enums.DocumentRefreshPol
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
+/**
+ * 创建文档交付任务的请求参数。
+ */
 @Data
 public class DocumentDeliveryCreateRequest {
     @NotBlank

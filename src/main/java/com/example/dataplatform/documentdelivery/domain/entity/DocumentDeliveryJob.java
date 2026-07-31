@@ -7,6 +7,9 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 文档交付任务的持久化记录。
+ */
 @Data
 public class DocumentDeliveryJob {
     private Long id;

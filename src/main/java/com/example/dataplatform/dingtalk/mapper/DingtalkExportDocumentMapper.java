@@ -9,6 +9,9 @@ import org.apache.ibatis.annotations.Param;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 钉钉导出文档明细表的数据访问接口。
+ */
 @Mapper
 public interface DingtalkExportDocumentMapper {
     int batchInsert(@Param("documents") List<DingtalkExportDocument> documents);

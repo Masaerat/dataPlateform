@@ -18,6 +18,9 @@ import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+/**
+ * 将已导出的文档目录和失败报告打包为 ZIP 文件。
+ */
 @Service
 public class ZipDocumentPackageService implements DocumentPackageService {
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {
@@ -25,14 +28,23 @@ public class ZipDocumentPackageService implements DocumentPackageService {
 
     private final ObjectMapper objectMapper;
 
+    /**
+     * 创建 ZipDocumentPackageService 实例并注入所需依赖。
+     */
     public ZipDocumentPackageService() {
         this(new ObjectMapper());
     }
 
+    /**
+     * 创建 ZipDocumentPackageService 实例并注入所需依赖。
+     */
     public ZipDocumentPackageService(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * 将可交付文档和失败报告打包成 ZIP。
+     */
     @Override
     public DocumentPackageResult packageExport(String deliveryId,
                                                String outputDirectory,
@@ -57,6 +69,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         }
     }
 
+    /**
+     * 写入交付 ZIP 的正文文件和失败报告。
+     */
     private int writeZip(Path packagePath,
                          Path outputRoot,
                          List<DingtalkExportDocument> packageableDocuments,
@@ -82,6 +97,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         return packagedDocs;
     }
 
+    /**
+     * 将文件或目录内容加入 ZIP 包。
+     */
     private boolean addPath(ZipOutputStream zip, Path outputRoot, Path localPath) throws IOException {
         if (Files.isRegularFile(localPath)) {
             addFile(zip, outputRoot, localPath);
@@ -100,6 +118,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         return added[0];
     }
 
+    /**
+     * 将单个文件写入 ZIP 包。
+     */
     private void addFile(ZipOutputStream zip, Path outputRoot, Path file) throws IOException {
         String entryName = entryName(outputRoot, file);
         zip.putNextEntry(new ZipEntry(entryName));
@@ -107,6 +128,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         zip.closeEntry();
     }
 
+    /**
+     * 计算文件在 ZIP 包中的相对条目名称。
+     */
     private String entryName(Path outputRoot, Path file) {
         Path absoluteFile = file.toAbsolutePath().normalize();
         Path relative = absoluteFile.startsWith(outputRoot)
@@ -115,6 +139,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         return relative.toString().replace('\\', '/');
     }
 
+    /**
+     * 向交付 ZIP 中写入导出失败文档的诊断报告。
+     */
     private void addFailureReport(ZipOutputStream zip, List<DingtalkExportDocument> failedDocuments) throws IOException {
         List<Map<String, Object>> failures = failedDocuments.stream()
                 .map(this::toFailure)
@@ -126,6 +153,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         zip.closeEntry();
     }
 
+    /**
+     * 将失败文档转换为失败报告条目。
+     */
     private Map<String, Object> toFailure(DingtalkExportDocument document) {
         Map<String, Object> failure = new LinkedHashMap<>();
         failure.put("docName", document.getDocName());
@@ -135,6 +165,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         return failure;
     }
 
+    /**
+     * 解析文档来源路径 JSON，失败时返回空路径。
+     */
     private List<String> parseSourcePath(String sourcePathJson) {
         if (sourcePathJson == null || sourcePathJson.isBlank()) {
             return List.of();

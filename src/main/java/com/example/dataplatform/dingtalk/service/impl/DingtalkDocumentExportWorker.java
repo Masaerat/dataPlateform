@@ -33,6 +33,9 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/**
+ * 执行单篇钉钉文档导出、下载、资源本地化和重试控制。
+ */
 @Slf4j
 @Service
 public class DingtalkDocumentExportWorker {
@@ -52,6 +55,9 @@ public class DingtalkDocumentExportWorker {
     private final Duration retryInitialDelay;
     private final Duration retryMaxDelay;
 
+    /**
+     * 创建 DingtalkDocumentExportWorker 实例并注入所需依赖。
+     */
     @Autowired
     public DingtalkDocumentExportWorker(DingtalkClient dingtalkClient,
                                                LocalExportWriter writer,
@@ -66,6 +72,9 @@ public class DingtalkDocumentExportWorker {
                 Duration.ofSeconds(properties.getRetryMaxDelaySeconds()));
     }
 
+    /**
+     * 创建 DingtalkDocumentExportWorker 实例并注入所需依赖。
+     */
     public DingtalkDocumentExportWorker(DingtalkClient dingtalkClient,
                                                LocalExportWriter writer,
                                                DocxImageExtractor imageExtractor,
@@ -76,6 +85,9 @@ public class DingtalkDocumentExportWorker {
                 0, Duration.ZERO, Duration.ZERO);
     }
 
+    /**
+     * 创建 DingtalkDocumentExportWorker 实例并注入所需依赖。
+     */
     public DingtalkDocumentExportWorker(DingtalkClient dingtalkClient,
                                                LocalExportWriter writer,
                                                DocxImageExtractor imageExtractor,
@@ -97,6 +109,9 @@ public class DingtalkDocumentExportWorker {
     }
 
     
+    /**
+     * 导出单篇钉钉文档，并在失败时按策略重试。
+     */
     public DingtalkExportDocument exportDocument(String operatorId, DingtalkExportDocument document, Path jobOutputRoot) {
         document.setStatus(DingtalkExportDocumentStatus.RUNNING);
         document.setStartedAt(LocalDateTime.now());
@@ -134,6 +149,9 @@ public class DingtalkDocumentExportWorker {
         return document;
     }
 
+    /**
+     * 执行一次单篇文档导出尝试。
+     */
     private DingtalkExportDocument exportDocumentAttempt(String operatorId, DingtalkExportDocument document, Path jobOutputRoot) throws Exception {
         Path documentDirectory = resolveDocumentDirectory(document, jobOutputRoot);
         writer.prepareDocumentDirectory(documentDirectory);
@@ -154,6 +172,9 @@ public class DingtalkDocumentExportWorker {
         return document;
     }
 
+    /**
+     * 判断异常是否适合按重试策略再次导出。
+     */
     private boolean isRetryable(Exception exception) {
         if (exception instanceof BusinessException businessException) {
             ErrorCode code = businessException.getErrorCode();
@@ -177,6 +198,9 @@ public class DingtalkDocumentExportWorker {
                 || message.contains("temporar");
     }
 
+    /**
+     * 在下一次重试前等待指定时间。
+     */
     private void sleepBeforeRetry(Duration delay) {
         if (delay.isZero()) {
             return;
@@ -188,6 +212,9 @@ public class DingtalkDocumentExportWorker {
         }
     }
 
+    /**
+     * 根据当前重试次数计算指数退避等待时间。
+     */
     private Duration retryDelay(int attempt) {
         if (retryInitialDelay.isZero()) {
             return Duration.ZERO;
@@ -200,6 +227,9 @@ public class DingtalkDocumentExportWorker {
         return Duration.ofMillis(Math.max(0, millis));
     }
 
+    /**
+     * 计算单篇文档的本地输出目录。
+     */
     private Path resolveDocumentDirectory(DingtalkExportDocument document, Path jobOutputRoot) {
         if (document.getLocalPath() != null && !document.getLocalPath().isBlank()) {
             return Path.of(document.getLocalPath());
@@ -210,6 +240,9 @@ public class DingtalkDocumentExportWorker {
         );
     }
 
+    /**
+     * 导出文档正文、图片和引用文档，并组装 Markdown 结果。
+     */
     private MarkdownConversionResult exportDocumentContent(String operatorId,
                                                            String dentryUuid,
                                                            String docName,
@@ -252,6 +285,9 @@ public class DingtalkDocumentExportWorker {
         return new MarkdownConversionResult(references.markdown(), localized.imagesLinked(), warnings);
     }
 
+    /**
+     * 根据钉钉错误提示尝试切换为附件导出。
+     */
     private MarkdownConversionResult exportTopLevelAttachmentFromHint(String operatorId,
                                                                       Path documentDirectory,
                                                                       String docName,
@@ -268,6 +304,9 @@ public class DingtalkDocumentExportWorker {
                 "Document is not exportable as Markdown; downloaded attachment instead.");
     }
 
+    /**
+     * 将无法转换为 Markdown 的顶层文档导出为附件。
+     */
     private MarkdownConversionResult exportTopLevelAttachment(String operatorId,
                                                               Path documentDirectory,
                                                               String docName,
@@ -280,6 +319,9 @@ public class DingtalkDocumentExportWorker {
         return topLevelAttachmentResult(docName, replacementHref, warning);
     }
 
+    /**
+     * 生成顶层附件导出场景的 Markdown 结果。
+     */
     private MarkdownConversionResult topLevelAttachmentResult(String docName, String replacementHref, String warning) {
         String fileName = replacementHref.substring(replacementHref.lastIndexOf('/') + 1);
         String markdown = "# " + docName + "\n\n[" + fileName + "](" + replacementHref + ")\n";
@@ -287,6 +329,9 @@ public class DingtalkDocumentExportWorker {
         return new MarkdownConversionResult(markdown, 0, warnings);
     }
 
+    /**
+     * 调用钉钉导出接口获取 Markdown 内容。
+     */
     private String exportMarkdown(String operatorId, String dentryUuid, Consumer<String> taskIdConsumer) throws Exception {
         var submitResult = dingtalkClient.submitExport(operatorId, dentryUuid, "markdown");
         taskIdConsumer.accept(submitResult.taskId());
@@ -302,6 +347,9 @@ public class DingtalkDocumentExportWorker {
         return markdown;
     }
 
+    /**
+     * 导出 DOCX 版本并提取其中的图片资源。
+     */
     private List<String> exportDocxImages(String operatorId,
                                           String dentryUuid,
                                           Path documentDirectory,
@@ -316,6 +364,9 @@ public class DingtalkDocumentExportWorker {
         return imageExtractor.extractImages(tempDocx, documentDirectory);
     }
 
+    /**
+     * 导出并本地化 Markdown 中引用的钉钉文档链接。
+     */
     private MarkdownReferenceLocalization localizeReferencedDocuments(String operatorId,
                                                                       String markdown,
                                                                       Path documentDirectory,
@@ -364,6 +415,9 @@ public class DingtalkDocumentExportWorker {
         return new MarkdownReferenceLocalization(rewritten.toString(), warnings);
     }
 
+    /**
+     * 导出 Markdown 中引用到的钉钉文档。
+     */
     private String exportReferencedDocument(String operatorId,
                                             Path documentDirectory,
                                             Set<String> visitingDentryUuids,
@@ -382,6 +436,9 @@ public class DingtalkDocumentExportWorker {
         }
     }
 
+    /**
+     * 下载 Markdown 链接中的外部附件到本地 attachments 目录。
+     */
     private String downloadAttachment(Path documentDirectory, String label, String href) throws Exception {
         Path attachmentsDirectory = documentDirectory.resolve("attachments");
         Files.createDirectories(attachmentsDirectory);
@@ -391,6 +448,9 @@ public class DingtalkDocumentExportWorker {
         return "attachments/" + fileName;
     }
 
+    /**
+     * 根据钉钉错误提示导出引用文档附件，并忽略任务 ID 回写。
+     */
     private String exportDingtalkAttachmentFromHint(String operatorId,
                                                     Path documentDirectory,
                                                     String label,
@@ -400,6 +460,9 @@ public class DingtalkDocumentExportWorker {
         });
     }
 
+    /**
+     * 根据钉钉错误提示导出引用文档附件。
+     */
     private String exportDingtalkAttachmentFromHint(String operatorId,
                                                     Path documentDirectory,
                                                     String label,
@@ -413,6 +476,9 @@ public class DingtalkDocumentExportWorker {
         return exportDingtalkAttachment(operatorId, documentDirectory, label, dentryUuid, targetFormat, taskIdConsumer);
     }
 
+    /**
+     * 按指定格式导出钉钉引用文档并保存为本地附件。
+     */
     private String exportDingtalkAttachment(String operatorId,
                                             Path documentDirectory,
                                             String label,
@@ -433,6 +499,9 @@ public class DingtalkDocumentExportWorker {
         return "attachments/" + fileName;
     }
 
+    /**
+     * 按指定格式导出顶层钉钉文件并放在文档目录根部。
+     */
     private String exportDingtalkTopLevelFile(String operatorId,
                                               Path documentDirectory,
                                               String label,
@@ -450,6 +519,9 @@ public class DingtalkDocumentExportWorker {
         return fileName;
     }
 
+    /**
+     * 根据文件扩展名判断是否可以直接按附件格式导出。
+     */
     private String directAttachmentFormat(String docName) {
         String extension = extensionOf(docName);
         if (extension == null) {
@@ -470,6 +542,9 @@ public class DingtalkDocumentExportWorker {
         };
     }
 
+    /**
+     * 从钉钉链接的查询参数或节点路径中提取文档唯一 ID。
+     */
     private String extractDentryUuid(String href) {
         try {
             String decoded = URLDecoder.decode(href, StandardCharsets.UTF_8);
@@ -484,6 +559,9 @@ public class DingtalkDocumentExportWorker {
         }
     }
 
+    /**
+     * 从钉钉错误消息中提取可用的导出格式提示。
+     */
     private String extractExportFormatHint(String message) {
         if (message == null) {
             return null;
@@ -492,6 +570,9 @@ public class DingtalkDocumentExportWorker {
         return matcher.find() ? matcher.group(1).toLowerCase(Locale.ROOT) : null;
     }
 
+    /**
+     * 判断 Markdown 链接是否指向可下载的附件资源。
+     */
     private boolean isDownloadableAttachmentLink(String label, String href) {
         if (!isHttpLink(href)) {
             return false;
@@ -501,11 +582,17 @@ public class DingtalkDocumentExportWorker {
         return extension != null && !Set.of(".md", ".markdown", ".html", ".htm").contains(extension);
     }
 
+    /**
+     * 判断链接是否为 HTTP 或 HTTPS 地址。
+     */
     private boolean isHttpLink(String href) {
         String lower = href.toLowerCase(Locale.ROOT);
         return lower.startsWith("http://") || lower.startsWith("https://");
     }
 
+    /**
+     * 提取链接主机名用于日志记录，解析失败时返回占位值。
+     */
     private String safeHost(String href) {
         try {
             URI uri = URI.create(href);
@@ -515,6 +602,9 @@ public class DingtalkDocumentExportWorker {
         }
     }
 
+    /**
+     * 从链接或文本标签中推断附件文件名。
+     */
     private String attachmentFileName(String label, String href) {
         String fromHref = fileNameFromHref(href);
         if (extensionOf(fromHref) != null) {
@@ -526,6 +616,9 @@ public class DingtalkDocumentExportWorker {
         return SafePathUtil.sanitizeName(label);
     }
 
+    /**
+     * 确保附件文件名带有目标导出格式对应的扩展名。
+     */
     private String attachmentFileNameWithExtension(String label, String extension) {
         String safeLabel = SafePathUtil.sanitizeName(label);
         String normalizedExtension = extension.startsWith(".") ? extension.toLowerCase(Locale.ROOT) : "." + extension.toLowerCase(Locale.ROOT);
@@ -539,6 +632,9 @@ public class DingtalkDocumentExportWorker {
         return safeLabel;
     }
 
+    /**
+     * 从链接路径中解析并解码原始文件名。
+     */
     private String fileNameFromHref(String href) {
         try {
             URI uri = URI.create(href);
@@ -554,6 +650,9 @@ public class DingtalkDocumentExportWorker {
         }
     }
 
+    /**
+     * 提取规范化的小写文件扩展名。
+     */
     private String extensionOf(String fileName) {
         if (fileName == null) {
             return null;
@@ -565,6 +664,9 @@ public class DingtalkDocumentExportWorker {
         return fileName.substring(dotIndex).toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * 在目标目录中生成不会覆盖已有文件的安全文件名。
+     */
     private String uniqueFileName(Path directory, String requestedFileName) {
         String safeName = SafePathUtil.sanitizeName(requestedFileName);
         if (!Files.exists(directory.resolve(safeName))) {
@@ -581,6 +683,9 @@ public class DingtalkDocumentExportWorker {
         }
     }
 
+    /**
+     * 等待钉钉导出任务产出下载地址。
+     */
     private String waitForDownloadUrl(String operatorId, String taskId) throws InterruptedException {
         long deadline = System.nanoTime() + pollTimeout.toNanos();
         while (System.nanoTime() < deadline) {
@@ -599,6 +704,9 @@ public class DingtalkDocumentExportWorker {
         throw new BusinessException(ErrorCode.DINGTALK_EXPORT_TIMEOUT, "DingTalk export task timed out: " + taskId);
     }
 
+    /**
+     * 解析文档来源路径 JSON，失败时返回空路径。
+     */
     private List<String> parseSourcePath(String sourcePathJson, String fallbackDocName) {
         if (sourcePathJson == null || sourcePathJson.isBlank()) {
             return List.of(fallbackDocName);
@@ -618,6 +726,9 @@ public class DingtalkDocumentExportWorker {
         return values.isEmpty() ? List.of(fallbackDocName) : values;
     }
 
+    /**
+     * Markdown 引用链接本地化后的内容和告警信息。
+     */
     private record MarkdownReferenceLocalization(String markdown, List<String> warnings) {
     }
 }

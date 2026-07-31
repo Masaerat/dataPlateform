@@ -6,6 +6,9 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 查询文档交付任务时返回的任务状态和下载信息。
+ */
 @Data
 public class DocumentDeliveryJobResponse {
     private String deliveryId;

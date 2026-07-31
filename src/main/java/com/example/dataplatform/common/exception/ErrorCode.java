@@ -1,5 +1,8 @@
 package com.example.dataplatform.common.exception;
 
+/**
+ * 业务错误码枚举。
+ */
 public enum ErrorCode {
     PARAM_ERROR,
     NOT_FOUND,

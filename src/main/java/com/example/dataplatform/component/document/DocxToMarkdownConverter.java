@@ -24,9 +24,15 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+/**
+ * 将 DOCX 文档内容转换为 Markdown 文本和本地资源。
+ */
 @Component
 public class DocxToMarkdownConverter {
     
+    /**
+     * 将 DOCX 文件转换为 Markdown，并提取图片资源。
+     */
     public MarkdownConversionResult convert(Path docxFile, Path documentOutputDirectory, String docName, String dentryUuid) {
         try {
             Path assetsDirectory = documentOutputDirectory.resolve("assets");
@@ -45,6 +51,9 @@ public class DocxToMarkdownConverter {
         }
     }
 
+    /**
+     * 从 DOCX 文件中提取图片并返回相对路径。
+     */
     private List<String> extractImages(Path docxFile, Path assetsDirectory) throws Exception {
         List<DocxImage> images = new ArrayList<>();
         try (InputStream inputStream = Files.newInputStream(docxFile);
@@ -68,6 +77,9 @@ public class DocxToMarkdownConverter {
         return relativePaths;
     }
 
+    /**
+     * 读取 DOCX 包中的主文档 XML。
+     */
     private String readDocumentXml(Path docxFile) throws Exception {
         try (InputStream inputStream = Files.newInputStream(docxFile);
              ZipInputStream zipInputStream = new ZipInputStream(inputStream)) {
@@ -81,6 +93,9 @@ public class DocxToMarkdownConverter {
         return "";
     }
 
+    /**
+     * 根据 DOCX XML 段落和图片路径生成 Markdown 内容。
+     */
     private String buildMarkdown(String docName, String documentXml, List<String> imagePaths) throws Exception {
         StringBuilder markdown = new StringBuilder();
         markdown.append("# ").append(docName).append(System.lineSeparator()).append(System.lineSeparator());
@@ -101,6 +116,9 @@ public class DocxToMarkdownConverter {
         return markdown.toString();
     }
 
+    /**
+     * 安全解析 DOCX 内部 XML 内容。
+     */
     private Document parseXml(String xml) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
@@ -109,6 +127,9 @@ public class DocxToMarkdownConverter {
         return factory.newDocumentBuilder().parse(new InputSource(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8))));
     }
 
+    /**
+     * 解析 DOCX 段落并把文本和图片转换为 Markdown 片段。
+     */
     private Paragraph parseParagraph(Element paragraph, List<String> imagePaths, int imageStartIndex) {
         StringBuilder text = new StringBuilder();
         int imagesUsed = 0;
@@ -129,6 +150,9 @@ public class DocxToMarkdownConverter {
         return new Paragraph(text.toString().trim(), imagesUsed);
     }
 
+    /**
+     * 追加 DOCX run 节点中的文本内容。
+     */
     private void appendRunText(Element run, StringBuilder text) {
         NodeList textNodes = run.getElementsByTagNameNS("*", "t");
         for (int index = 0; index < textNodes.getLength(); index++) {
@@ -137,25 +161,40 @@ public class DocxToMarkdownConverter {
         }
     }
 
+    /**
+     * 判断 DOCX run 节点中是否包含图片资源。
+     */
     private boolean containsImage(Element run) {
         return run.getElementsByTagNameNS("*", "drawing").getLength() > 0
                 || run.getElementsByTagNameNS("*", "pict").getLength() > 0;
     }
 
+    /**
+     * 读取输入流中的全部字节。
+     */
     private byte[] readAllBytes(InputStream inputStream) throws Exception {
         ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
         inputStream.transferTo(outputStream);
         return outputStream.toByteArray();
     }
 
+    /**
+     * 从 DOCX 内部资源名称中提取文件扩展名。
+     */
     private String extensionOf(String name) {
         int index = name.lastIndexOf('.');
         return index >= 0 ? name.substring(index) : ".bin";
     }
 
+    /**
+     * DOCX 压缩包中的图片资源内容。
+     */
     private record DocxImage(String sourceName, String extension, byte[] bytes) {
     }
 
+    /**
+     * 单个 DOCX 段落转换出的 Markdown 片段和图片消耗数量。
+     */
     private record Paragraph(String markdown, int imagesUsed) {
     }
 }

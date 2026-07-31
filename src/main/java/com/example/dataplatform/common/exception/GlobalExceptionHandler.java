@@ -7,8 +7,14 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+/**
+ * 统一捕获控制器异常并转换为标准错误响应。
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    /**
+     * 处理业务异常并返回对应的接口错误响应。
+     */
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiError> handleBusinessException(BusinessException exception) {
         HttpStatus status = exception.getErrorCode() == ErrorCode.NOT_FOUND
@@ -18,6 +24,9 @@ public class GlobalExceptionHandler {
                 .body(ApiError.of(exception.getErrorCode().name(), exception.getMessage()));
     }
 
+    /**
+     * 处理请求参数校验异常并返回首个字段错误。
+     */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiError> handleValidationException(MethodArgumentNotValidException exception) {
         String message = exception.getBindingResult().getFieldErrors().stream()
@@ -27,6 +36,9 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(ApiError.of(ErrorCode.PARAM_ERROR.name(), message));
     }
 
+    /**
+     * 处理未预期异常并隐藏内部错误细节。
+     */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleException(Exception exception) {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

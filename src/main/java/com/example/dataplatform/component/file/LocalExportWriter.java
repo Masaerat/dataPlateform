@@ -12,9 +12,15 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 
+/**
+ * 负责创建本地导出目录并写入 Markdown 与清单文件。
+ */
 @Service
 public class LocalExportWriter {
     
+    /**
+     * 计算单篇文档的本地输出目录。
+     */
     public Path resolveDocumentDirectory(Path jobOutputRoot, List<String> sourcePath) {
         Path current = jobOutputRoot;
         for (String segment : sourcePath) {
@@ -23,6 +29,9 @@ public class LocalExportWriter {
         return current.normalize();
     }
 
+    /**
+     * 准备单篇文档的本地输出目录。
+     */
     public void prepareDocumentDirectory(Path documentDirectory) {
         try {
             Files.createDirectories(documentDirectory);
@@ -37,6 +46,9 @@ public class LocalExportWriter {
         }
     }
     
+    /**
+     * 写入文档 Markdown 文件和 manifest 清单。
+     */
     public void writeDocument(Path documentDirectory, String docName, String dentryUuid, MarkdownConversionResult result) {
         try {
             Files.createDirectories(documentDirectory);
@@ -61,6 +73,9 @@ public class LocalExportWriter {
         }
     }
 
+    /**
+     * 删除已存在的文件或目录，为重新写入导出结果做准备。
+     */
     private void deleteIfExists(Path path) throws Exception {
         if (!Files.exists(path)) {
             return;
@@ -77,10 +92,16 @@ public class LocalExportWriter {
         Files.deleteIfExists(path);
     }
 
+    /**
+     * 转义写入清单文件时需要保护的 JSON 字符。
+     */
     private String escapeJson(String value) {
         return value == null ? "" : value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
+    /**
+     * 将路径片段列表序列化为 JSON 数组字符串。
+     */
     private String toJsonArray(List<String> values) {
         return "[" + values.stream()
                 .map(value -> "\"" + escapeJson(value) + "\"")

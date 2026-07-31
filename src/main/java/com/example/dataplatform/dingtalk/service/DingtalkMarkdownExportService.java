@@ -4,6 +4,9 @@ import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreate
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportCreateResponse;
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResponse;
 
+/**
+ * 钉钉知识库 Markdown 导出服务接口。
+ */
 public interface DingtalkMarkdownExportService {
     DingtalkMarkdownExportCreateResponse create(DingtalkMarkdownExportCreateRequest request);
 

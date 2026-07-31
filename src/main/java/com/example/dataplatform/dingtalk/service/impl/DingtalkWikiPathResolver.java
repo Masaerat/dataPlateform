@@ -10,16 +10,25 @@ import com.example.dataplatform.dingtalk.domain.internal.ResolvedWikiFolder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+/**
+ * 通过钉钉 API 将知识库路径解析为具体节点。
+ */
 @Slf4j
 @Service
 public class DingtalkWikiPathResolver {
     private final DingtalkClient dingtalkClient;
 
+    /**
+     * 创建 DingtalkWikiPathResolver 实例并注入所需依赖。
+     */
     public DingtalkWikiPathResolver(DingtalkClient dingtalkClient) {
         this.dingtalkClient = dingtalkClient;
     }
 
     
+    /**
+     * 解析业务路径并确认远端目录存在。
+     */
     public ResolvedWikiFolder resolve(String operatorId, ParsedWikiPath parsed) {
         log.debug("Resolving DingTalk wiki path, workspaceName={}, folderPath={}",
                 parsed.workspaceName(), parsed.folderPath());
@@ -33,6 +42,9 @@ public class DingtalkWikiPathResolver {
         return new ResolvedWikiFolder(workspace.name(), parsed.folderPath(), currentNodeId);
     }
 
+    /**
+     * 按名称分页查找钉钉知识库空间。
+     */
     private DingtalkWorkspace findWorkspace(String operatorId, String workspaceName) {
         String nextToken = null;
         do {
@@ -50,6 +62,9 @@ public class DingtalkWikiPathResolver {
         throw new BusinessException(ErrorCode.DINGTALK_WORKSPACE_NOT_FOUND, "Workspace not found: " + workspaceName);
     }
 
+    /**
+     * 在指定父节点下查找名称匹配的子目录。
+     */
     private DingtalkNode findChildFolder(String operatorId, String parentNodeId, String segment) {
         String nextToken = null;
         do {

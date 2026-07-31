@@ -8,9 +8,15 @@ import org.springframework.stereotype.Service;
 import java.util.Arrays;
 import java.util.List;
 
+/**
+ * 将用户输入的知识库路径解析为知识库空间和目录层级。
+ */
 @Service
 public class WikiPathParser {
     
+    /**
+     * 解析并校验用户输入的钉钉知识库路径。
+     */
     public ParsedWikiPath parse(String wikiPath) {
         if (wikiPath == null || wikiPath.trim().isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "wikiPath must not be blank");

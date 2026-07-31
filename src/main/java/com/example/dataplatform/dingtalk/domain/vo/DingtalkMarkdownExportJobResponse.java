@@ -6,6 +6,9 @@ import lombok.Data;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 查询钉钉 Markdown 导出任务时返回的任务进度。
+ */
 @Data
 public class DingtalkMarkdownExportJobResponse {
     private String jobId;
