@@ -1,0 +1,88 @@
+package com.example.dataplatform.documentdelivery.controller;
+
+import com.example.dataplatform.common.exception.BusinessException;
+import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentDeliveryStatus;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentSourceType;
+import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
+import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobResponse;
+import com.example.dataplatform.documentdelivery.service.DocumentDeliveryService;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@WebMvcTest(DocumentDeliveryController.class)
+class DocumentDeliveryControllerTests {
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private DocumentDeliveryService deliveryService;
+
+    @Test
+    void createsDeliveryJob() throws Exception {
+        when(deliveryService.create(any()))
+                .thenReturn(new DocumentDeliveryCreateResponse(
+                        "del_001",
+                        DocumentDeliveryStatus.PENDING,
+                        "知识库/目录A",
+                        DocumentSourceType.DINGTALK_WIKI,
+                        null,
+                        "文档交付任务已创建。"
+                ));
+
+        mockMvc.perform(post("/api/document-deliveries")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "path": "知识库/目录A",
+                                  "includeSubfolders": true,
+                                  "refreshPolicy": "REFRESH_IF_STALE"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliveryId").value("del_001"))
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.sourceType").value("DINGTALK_WIKI"));
+    }
+
+    @Test
+    void getsDeliveryJob() throws Exception {
+        DocumentDeliveryJobResponse response = new DocumentDeliveryJobResponse();
+        response.setDeliveryId("del_001");
+        response.setStatus(DocumentDeliveryStatus.SUCCESS);
+        response.setPath("知识库/目录A");
+        response.setSourceType(DocumentSourceType.DINGTALK_WIKI);
+        response.setDownloadUrl("/api/document-deliveries/del_001/download");
+        response.setTotalDocs(2);
+        response.setExportedDocs(2);
+        response.setFailedDocs(0);
+        when(deliveryService.get("del_001")).thenReturn(response);
+
+        mockMvc.perform(get("/api/document-deliveries/del_001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliveryId").value("del_001"))
+                .andExpect(jsonPath("$.status").value("SUCCESS"))
+                .andExpect(jsonPath("$.downloadUrl").value("/api/document-deliveries/del_001/download"));
+    }
+
+    @Test
+    void returnsBusinessErrorWhenDownloadIsNotReady() throws Exception {
+        when(deliveryService.download("del_001"))
+                .thenThrow(new BusinessException(ErrorCode.DOCUMENT_DELIVERY_NOT_READY, "文档交付包尚未准备完成。"));
+
+        mockMvc.perform(get("/api/document-deliveries/del_001/download"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("DOCUMENT_DELIVERY_NOT_READY"));
+    }
+}
