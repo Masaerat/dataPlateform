@@ -20,6 +20,11 @@ public class DingtalkExportConfig {
         return newExecutor(properties.getExportConcurrency(), "dingtalk-document-");
     }
 
+    @Bean(name = "documentDeliveryExecutor")
+    public Executor documentDeliveryExecutor() {
+        return newExecutor(2, "document-delivery-");
+    }
+
     private Executor newExecutor(int concurrency, String threadNamePrefix) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(concurrency);

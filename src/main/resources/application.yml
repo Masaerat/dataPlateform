@@ -54,3 +54,4 @@ dingtalk:
     document-timeout-seconds: ${DINGTALK_DOCUMENT_TIMEOUT_SECONDS:600}
     job-timeout-seconds: ${DINGTALK_JOB_TIMEOUT_SECONDS:7200}
     temp-directory: ${DINGTALK_TEMP_DIRECTORY:${java.io.tmpdir}/data-platform-dingtalk}
+    delivery-output-directory: ${DOCUMENT_DELIVERY_OUTPUT_DIRECTORY:${java.io.tmpdir}/data-platform-document-delivery}

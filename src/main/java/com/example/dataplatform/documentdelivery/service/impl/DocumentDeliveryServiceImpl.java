@@ -1,0 +1,286 @@
+package com.example.dataplatform.documentdelivery.service.impl;
+
+import com.example.dataplatform.common.exception.BusinessException;
+import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.config.DingtalkExportProperties;
+import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportJobStatus;
+import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResponse;
+import com.example.dataplatform.dingtalk.mapper.DingtalkExportDocumentMapper;
+import com.example.dataplatform.dingtalk.service.DingtalkMarkdownExportService;
+import com.example.dataplatform.documentdelivery.domain.dto.DocumentDeliveryCreateRequest;
+import com.example.dataplatform.documentdelivery.domain.entity.DocumentDeliveryJob;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentDeliveryStatus;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentRefreshPolicy;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentSourceType;
+import com.example.dataplatform.documentdelivery.domain.internal.DocumentDeliveryDownload;
+import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackageResult;
+import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
+import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobResponse;
+import com.example.dataplatform.documentdelivery.mapper.DocumentDeliveryJobMapper;
+import com.example.dataplatform.documentdelivery.service.DocumentDeliveryService;
+import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
+import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+
+@Slf4j
+@Service
+public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
+    private static final List<DingtalkExportDocumentStatus> PACKAGEABLE_STATUSES = List.of(
+            DingtalkExportDocumentStatus.SUCCESS,
+            DingtalkExportDocumentStatus.SKIPPED
+    );
+    private static final List<DingtalkExportDocumentStatus> FAILED_STATUSES = List.of(DingtalkExportDocumentStatus.FAILED);
+
+    private final DocumentDeliveryJobMapper deliveryJobMapper;
+    private final DocumentPathResolveService pathResolveService;
+    private final DingtalkMarkdownExportService exportService;
+    private final DingtalkExportDocumentMapper exportDocumentMapper;
+    private final DocumentPackageService packageService;
+    private final Executor executor;
+    private final DingtalkExportProperties properties;
+
+    public DocumentDeliveryServiceImpl(DocumentDeliveryJobMapper deliveryJobMapper,
+                                       DocumentPathResolveService pathResolveService,
+                                       DingtalkMarkdownExportService exportService,
+                                       DingtalkExportDocumentMapper exportDocumentMapper,
+                                       DocumentPackageService packageService,
+                                       @Qualifier("documentDeliveryExecutor") Executor executor,
+                                       DingtalkExportProperties properties) {
+        this.deliveryJobMapper = deliveryJobMapper;
+        this.pathResolveService = pathResolveService;
+        this.exportService = exportService;
+        this.exportDocumentMapper = exportDocumentMapper;
+        this.packageService = packageService;
+        this.executor = executor;
+        this.properties = properties;
+    }
+
+    @Override
+    public DocumentDeliveryCreateResponse create(DocumentDeliveryCreateRequest request) {
+        if (request.getRefreshPolicy() == DocumentRefreshPolicy.FORCE_REFRESH) {
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED,
+                    "FORCE_REFRESH is not supported in document delivery v1");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        DocumentDeliveryJob job = new DocumentDeliveryJob();
+        job.setDeliveryId(newDeliveryId());
+        job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
+        job.setSourcePath(request.getPath());
+        job.setIncludeSubfolders(request.getIncludeSubfolders() == null || request.getIncludeSubfolders());
+        job.setRefreshPolicy(request.getRefreshPolicy() == null
+                ? DocumentRefreshPolicy.REFRESH_IF_STALE
+                : request.getRefreshPolicy());
+        job.setStatus(DocumentDeliveryStatus.PENDING);
+        job.setTotalDocs(0);
+        job.setExportedDocs(0);
+        job.setFailedDocs(0);
+        job.setMessage("文档交付任务已创建。");
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+        deliveryJobMapper.insert(job);
+
+        CompletableFuture.runAsync(() -> runDelivery(job), executor);
+        return new DocumentDeliveryCreateResponse(
+                job.getDeliveryId(),
+                DocumentDeliveryStatus.PENDING,
+                job.getSourcePath(),
+                job.getSourceType(),
+                null,
+                "文档交付任务已创建。"
+        );
+    }
+
+    @Override
+    public DocumentDeliveryJobResponse get(String deliveryId) {
+        DocumentDeliveryJob job = requireJob(deliveryId);
+        return toResponse(job);
+    }
+
+    @Override
+    public DocumentDeliveryDownload download(String deliveryId) {
+        DocumentDeliveryJob job = requireJob(deliveryId);
+        if (job.getStatus() != DocumentDeliveryStatus.SUCCESS) {
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_NOT_READY, "文档交付包尚未准备完成。");
+        }
+        if (job.getPackagePath() == null || job.getPackagePath().isBlank()) {
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_PACKAGE_NOT_FOUND, "文档交付包路径不存在。");
+        }
+        Path packagePath = Path.of(job.getPackagePath());
+        if (!Files.exists(packagePath)) {
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_PACKAGE_NOT_FOUND, "文档交付包文件不存在。");
+        }
+        return new DocumentDeliveryDownload(packagePath, packagePath.getFileName().toString(), job.getPackageSizeBytes());
+    }
+
+    private void runDelivery(DocumentDeliveryJob job) {
+        try {
+            mark(job, DocumentDeliveryStatus.RESOLVING, "正在解析文档路径。");
+            pathResolveService.resolve(job.getSourcePath());
+
+            mark(job, DocumentDeliveryStatus.EXPORTING, "正在导出文档。");
+            var exportResponse = exportService.create(toExportRequest(job));
+            job.setExportJobId(exportResponse.getJobId());
+            job.setUpdatedAt(LocalDateTime.now());
+            deliveryJobMapper.update(job);
+
+            DingtalkMarkdownExportJobResponse exportJob = waitForExport(exportResponse.getJobId());
+            job.setTotalDocs(valueOrZero(exportJob.getTotalDocs()));
+
+            List<DingtalkExportDocument> packageableDocuments =
+                    exportDocumentMapper.findByJobIdAndStatuses(exportResponse.getJobId(), PACKAGEABLE_STATUSES);
+            List<DingtalkExportDocument> failedDocuments =
+                    exportDocumentMapper.findByJobIdAndStatuses(exportResponse.getJobId(), FAILED_STATUSES);
+            if (packageableDocuments.isEmpty()) {
+                fail(job, ErrorCode.DOCUMENT_DELIVERY_EXPORT_FAILED,
+                        "没有可打包的成功文档。");
+                return;
+            }
+
+            mark(job, DocumentDeliveryStatus.PACKAGING, "正在生成文档交付包。");
+            DocumentPackageResult packageResult = packageService.packageExport(
+                    job.getDeliveryId(),
+                    exportJob.getOutputDirectory(),
+                    packageableDocuments,
+                    failedDocuments
+            );
+            job.setPackagePath(packageResult.packagePath().toString());
+            job.setPackageSizeBytes(packageResult.packageSizeBytes());
+            job.setExportedDocs(packageResult.packagedDocs());
+            job.setFailedDocs(packageResult.failedDocs());
+            job.setStatus(DocumentDeliveryStatus.SUCCESS);
+            job.setMessage(successMessage(packageResult));
+            job.setFinishedAt(LocalDateTime.now());
+            job.setUpdatedAt(LocalDateTime.now());
+            deliveryJobMapper.update(job);
+        } catch (Exception exception) {
+            fail(job, exception);
+        }
+    }
+
+    private DingtalkMarkdownExportCreateRequest toExportRequest(DocumentDeliveryJob job) {
+        DingtalkMarkdownExportCreateRequest request = new DingtalkMarkdownExportCreateRequest();
+        request.setWikiPath(job.getSourcePath());
+        request.setIncludeSubfolders(job.getIncludeSubfolders());
+        request.setOutputDirectory(resolveOutputDirectory());
+        return request;
+    }
+
+    private DingtalkMarkdownExportJobResponse waitForExport(String exportJobId) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + properties.getJobTimeoutSeconds() * 1000L;
+        while (true) {
+            DingtalkMarkdownExportJobResponse exportJob = exportService.get(exportJobId);
+            if (isTerminal(exportJob.getStatus())) {
+                return exportJob;
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_EXPORT_FAILED,
+                        "等待导出任务完成超时。");
+            }
+            Thread.sleep(Math.max(1, properties.getExportPollIntervalSeconds()) * 1000L);
+        }
+    }
+
+    private boolean isTerminal(DingtalkExportJobStatus status) {
+        return status == DingtalkExportJobStatus.SUCCESS
+                || status == DingtalkExportJobStatus.PARTIAL_SUCCESS
+                || status == DingtalkExportJobStatus.FAILED;
+    }
+
+    private void mark(DocumentDeliveryJob job, DocumentDeliveryStatus status, String message) {
+        LocalDateTime now = LocalDateTime.now();
+        if (job.getStartedAt() == null) {
+            job.setStartedAt(now);
+        }
+        job.setStatus(status);
+        job.setMessage(message);
+        job.setUpdatedAt(now);
+        deliveryJobMapper.update(job);
+    }
+
+    private void fail(DocumentDeliveryJob job, Exception exception) {
+        if (exception instanceof BusinessException businessException) {
+            fail(job, businessException.getErrorCode(), businessException.getMessage());
+            return;
+        }
+        fail(job, ErrorCode.DOCUMENT_DELIVERY_EXPORT_FAILED, exception.getMessage());
+    }
+
+    private void fail(DocumentDeliveryJob job, ErrorCode errorCode, String message) {
+        job.setStatus(DocumentDeliveryStatus.FAILED);
+        job.setErrorCode(errorCode.name());
+        job.setErrorMessage(message);
+        job.setMessage(message);
+        job.setFinishedAt(LocalDateTime.now());
+        job.setUpdatedAt(LocalDateTime.now());
+        deliveryJobMapper.update(job);
+        log.warn("Document delivery job failed, deliveryId={}, errorCode={}, message={}",
+                job.getDeliveryId(), errorCode, message);
+    }
+
+    private DocumentDeliveryJob requireJob(String deliveryId) {
+        DocumentDeliveryJob job = deliveryJobMapper.findByDeliveryId(deliveryId);
+        if (job == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "Document delivery job not found: " + deliveryId);
+        }
+        return job;
+    }
+
+    private DocumentDeliveryJobResponse toResponse(DocumentDeliveryJob job) {
+        DocumentDeliveryJobResponse response = new DocumentDeliveryJobResponse();
+        response.setDeliveryId(job.getDeliveryId());
+        response.setStatus(job.getStatus());
+        response.setPath(job.getSourcePath());
+        response.setSourceType(job.getSourceType());
+        response.setExportJobId(job.getExportJobId());
+        response.setPackagePath(job.getPackagePath());
+        response.setPackageSizeBytes(job.getPackageSizeBytes());
+        response.setDownloadUrl(job.getStatus() == DocumentDeliveryStatus.SUCCESS
+                ? "/api/document-deliveries/" + job.getDeliveryId() + "/download"
+                : null);
+        response.setTotalDocs(job.getTotalDocs());
+        response.setExportedDocs(job.getExportedDocs());
+        response.setFailedDocs(job.getFailedDocs());
+        response.setStartedAt(job.getStartedAt());
+        response.setFinishedAt(job.getFinishedAt());
+        response.setExpiresAt(job.getExpiresAt());
+        response.setMessage(job.getMessage());
+        return response;
+    }
+
+    private String resolveOutputDirectory() {
+        String outputDirectory = properties.getDeliveryOutputDirectory();
+        if (outputDirectory == null || outputDirectory.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "dingtalk.export.delivery-output-directory must be configured");
+        }
+        return outputDirectory.trim();
+    }
+
+    private int valueOrZero(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private String successMessage(DocumentPackageResult result) {
+        return "交付包已生成，包含 " + result.packagedDocs()
+                + " 个成功文档，" + result.failedDocs() + " 个文档导出失败。";
+    }
+
+    private String newDeliveryId() {
+        String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 6);
+        return "del_" + timestamp + "_" + suffix;
+    }
+}

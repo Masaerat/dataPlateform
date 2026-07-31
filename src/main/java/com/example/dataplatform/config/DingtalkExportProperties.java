@@ -21,4 +21,5 @@ public class DingtalkExportProperties {
     private int documentTimeoutSeconds = 600;
     private int jobTimeoutSeconds = 7200;
     private String tempDirectory = System.getProperty("java.io.tmpdir") + "/data-platform-dingtalk";
+    private String deliveryOutputDirectory = System.getProperty("java.io.tmpdir") + "/data-platform-document-delivery";
 }

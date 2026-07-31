@@ -1,0 +1,167 @@
+package com.example.dataplatform.documentdelivery.service.impl;
+
+import com.example.dataplatform.common.exception.BusinessException;
+import com.example.dataplatform.config.DingtalkExportProperties;
+import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportJobStatus;
+import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportCreateResponse;
+import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResponse;
+import com.example.dataplatform.dingtalk.mapper.DingtalkExportDocumentMapper;
+import com.example.dataplatform.dingtalk.service.DingtalkMarkdownExportService;
+import com.example.dataplatform.documentdelivery.domain.dto.DocumentDeliveryCreateRequest;
+import com.example.dataplatform.documentdelivery.domain.entity.DocumentDeliveryJob;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentDeliveryStatus;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentRefreshPolicy;
+import com.example.dataplatform.documentdelivery.domain.enums.DocumentSourceType;
+import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackageResult;
+import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
+import com.example.dataplatform.documentdelivery.mapper.DocumentDeliveryJobMapper;
+import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
+import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class DocumentDeliveryServiceImplTests {
+    private final InMemoryDeliveryJobMapper deliveryJobMapper = new InMemoryDeliveryJobMapper();
+    private final DocumentPathResolveService pathResolveService = mock(DocumentPathResolveService.class);
+    private final DingtalkMarkdownExportService exportService = mock(DingtalkMarkdownExportService.class);
+    private final DingtalkExportDocumentMapper exportDocumentMapper = mock(DingtalkExportDocumentMapper.class);
+    private final DocumentPackageService packageService = mock(DocumentPackageService.class);
+    private final DingtalkExportProperties properties = new DingtalkExportProperties();
+    private final Executor directExecutor = Runnable::run;
+    private final DocumentDeliveryServiceImpl service = new DocumentDeliveryServiceImpl(
+            deliveryJobMapper,
+            pathResolveService,
+            exportService,
+            exportDocumentMapper,
+            packageService,
+            directExecutor,
+            properties
+    );
+
+    @Test
+    void createsDeliveryJobAndRunsWorkflowToSuccess() {
+        properties.setDeliveryOutputDirectory("E:/exports/dingtalk-delivery");
+        DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
+        request.setPath("知识库/目录A");
+        request.setIncludeSubfolders(true);
+        request.setRefreshPolicy(DocumentRefreshPolicy.REFRESH_IF_STALE);
+
+        when(exportService.create(any(DingtalkMarkdownExportCreateRequest.class)))
+                .thenReturn(new DingtalkMarkdownExportCreateResponse("exp_001", DingtalkExportJobStatus.PENDING));
+        DingtalkMarkdownExportJobResponse exportJob = new DingtalkMarkdownExportJobResponse();
+        exportJob.setJobId("exp_001");
+        exportJob.setStatus(DingtalkExportJobStatus.SUCCESS);
+        exportJob.setOutputDirectory("E:/exports/dingtalk-delivery");
+        exportJob.setTotalDocs(2);
+        exportJob.setExportedDocs(2);
+        exportJob.setFailedDocs(0);
+        when(exportService.get("exp_001")).thenReturn(exportJob);
+
+        DingtalkExportDocument documentA = new DingtalkExportDocument();
+        documentA.setDocName("文档A");
+        documentA.setLocalPath("E:/exports/dingtalk-delivery/目录A/文档A");
+        DingtalkExportDocument documentB = new DingtalkExportDocument();
+        documentB.setDocName("文档B");
+        documentB.setLocalPath("E:/exports/dingtalk-delivery/目录A/文档B");
+        when(exportDocumentMapper.findByJobIdAndStatuses(
+                eq("exp_001"),
+                eq(List.of(DingtalkExportDocumentStatus.SUCCESS, DingtalkExportDocumentStatus.SKIPPED))
+        )).thenReturn(List.of(documentA, documentB));
+        when(exportDocumentMapper.findByJobIdAndStatuses(
+                eq("exp_001"),
+                eq(List.of(DingtalkExportDocumentStatus.FAILED))
+        )).thenReturn(List.of());
+        when(packageService.packageExport(any(), eq("E:/exports/dingtalk-delivery"), any(), any()))
+                .thenReturn(new DocumentPackageResult(Path.of("E:/exports/dingtalk-delivery/.packages/del_fixed.zip"),
+                        1024L, 2, 0));
+
+        DocumentDeliveryCreateResponse response = service.create(request);
+
+        assertThat(response.getDeliveryId()).startsWith("del_");
+        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryId(response.getDeliveryId());
+        assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.SUCCESS);
+        assertThat(saved.getExportJobId()).isEqualTo("exp_001");
+        assertThat(saved.getPackageSizeBytes()).isEqualTo(1024L);
+        assertThat(saved.getTotalDocs()).isEqualTo(2);
+        assertThat(saved.getExportedDocs()).isEqualTo(2);
+        assertThat(saved.getFailedDocs()).isZero();
+        verify(pathResolveService).resolve("知识库/目录A");
+    }
+
+    @Test
+    void rejectsDownloadBeforePackageIsReady() {
+        DocumentDeliveryJob job = newJob("del_pending", DocumentDeliveryStatus.PENDING);
+        deliveryJobMapper.insert(job);
+
+        assertThatThrownBy(() -> service.download("del_pending"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("文档交付包尚未准备完成");
+    }
+
+    @Test
+    void rejectsForceRefreshForFirstVersion() {
+        DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
+        request.setPath("知识库/目录A");
+        request.setRefreshPolicy(DocumentRefreshPolicy.FORCE_REFRESH);
+
+        assertThatThrownBy(() -> service.create(request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("FORCE_REFRESH");
+    }
+
+    private DocumentDeliveryJob newJob(String deliveryId, DocumentDeliveryStatus status) {
+        LocalDateTime now = LocalDateTime.now();
+        DocumentDeliveryJob job = new DocumentDeliveryJob();
+        job.setDeliveryId(deliveryId);
+        job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
+        job.setSourcePath("知识库/目录A");
+        job.setIncludeSubfolders(true);
+        job.setRefreshPolicy(DocumentRefreshPolicy.REFRESH_IF_STALE);
+        job.setStatus(status);
+        job.setTotalDocs(0);
+        job.setExportedDocs(0);
+        job.setFailedDocs(0);
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+        return job;
+    }
+
+    private static class InMemoryDeliveryJobMapper implements DocumentDeliveryJobMapper {
+        private final Map<String, DocumentDeliveryJob> jobs = new LinkedHashMap<>();
+
+        @Override
+        public int insert(DocumentDeliveryJob job) {
+            job.setId((long) jobs.size() + 1);
+            jobs.put(job.getDeliveryId(), job);
+            return 1;
+        }
+
+        @Override
+        public DocumentDeliveryJob findByDeliveryId(String deliveryId) {
+            return jobs.get(deliveryId);
+        }
+
+        @Override
+        public int update(DocumentDeliveryJob job) {
+            jobs.put(job.getDeliveryId(), job);
+            return 1;
+        }
+    }
+}
