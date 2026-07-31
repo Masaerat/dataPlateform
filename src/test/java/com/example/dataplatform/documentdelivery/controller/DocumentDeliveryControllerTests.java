@@ -4,20 +4,28 @@ import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
 import com.example.dataplatform.documentdelivery.domain.enums.DocumentDeliveryStatus;
 import com.example.dataplatform.documentdelivery.domain.enums.DocumentSourceType;
+import com.example.dataplatform.documentdelivery.domain.internal.DocumentDeliveryDownload;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobResponse;
 import com.example.dataplatform.documentdelivery.service.DocumentDeliveryService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -25,6 +33,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DocumentDeliveryControllerTests {
     @Autowired
     private MockMvc mockMvc;
+
+    @TempDir
+    Path tempDir;
 
     @MockitoBean
     private DocumentDeliveryService deliveryService;
@@ -84,5 +95,20 @@ class DocumentDeliveryControllerTests {
         mockMvc.perform(get("/api/document-deliveries/del_001/download"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("DOCUMENT_DELIVERY_NOT_READY"));
+    }
+
+    @Test
+    void downloadsReadyPackage() throws Exception {
+        Path packagePath = Files.createFile(tempDir.resolve("del_001.zip"));
+        Files.write(packagePath, new byte[]{1, 2, 3});
+        when(deliveryService.download("del_001"))
+                .thenReturn(new DocumentDeliveryDownload(packagePath, "del_001.zip", 3L));
+
+        mockMvc.perform(get("/api/document-deliveries/del_001/download"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "application/zip"))
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"del_001.zip\""))
+                .andExpect(header().longValue(HttpHeaders.CONTENT_LENGTH, 3L))
+                .andExpect(content().bytes(new byte[]{1, 2, 3}));
     }
 }

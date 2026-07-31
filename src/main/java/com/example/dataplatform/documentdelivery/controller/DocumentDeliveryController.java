@@ -42,7 +42,7 @@ public class DocumentDeliveryController {
         DocumentDeliveryDownload download = deliveryService.download(deliveryId);
         Resource resource = new FileSystemResource(download.path());
         return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .contentType(MediaType.parseMediaType("application/zip"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + download.filename() + "\"")
                 .contentLength(download.sizeBytes())
                 .body(resource);

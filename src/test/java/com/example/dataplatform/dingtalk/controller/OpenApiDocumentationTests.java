@@ -32,6 +32,9 @@ class OpenApiDocumentationTests {
                 })
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.openapi").exists())
-                .andExpect(jsonPath("$.info.title").value("Data Platform API"));
+                .andExpect(jsonPath("$.info.title").value("Data Platform API"))
+                .andExpect(jsonPath("$.paths['/api/document-deliveries']").exists())
+                .andExpect(jsonPath("$.paths['/api/document-deliveries/{deliveryId}']").exists())
+                .andExpect(jsonPath("$.paths['/api/document-deliveries/{deliveryId}/download']").exists());
     }
 }
