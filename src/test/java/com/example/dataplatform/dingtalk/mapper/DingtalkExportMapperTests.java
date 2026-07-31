@@ -102,6 +102,26 @@ class DingtalkExportMapperTests {
                 .containsExactlyInAnyOrder("doc-old-running", "doc-old-pending");
     }
 
+    @Test
+    void findsDocumentsByMultipleStatuses() {
+        LocalDateTime now = LocalDateTime.now();
+        DingtalkExportJob job = newJob("exp_mapper_multi_status", now);
+        assertThat(jobMapper.insert(job)).isEqualTo(1);
+
+        assertThat(documentMapper.batchInsert(List.of(
+                newDocument("exp_mapper_multi_status", "doc-success", DingtalkExportDocumentStatus.SUCCESS, now),
+                newDocument("exp_mapper_multi_status", "doc-skipped", DingtalkExportDocumentStatus.SKIPPED, now),
+                newDocument("exp_mapper_multi_status", "doc-failed", DingtalkExportDocumentStatus.FAILED, now)
+        ))).isEqualTo(3);
+
+        assertThat(documentMapper.findByJobIdAndStatuses(
+                        "exp_mapper_multi_status",
+                        List.of(DingtalkExportDocumentStatus.SUCCESS, DingtalkExportDocumentStatus.SKIPPED)
+                ))
+                .extracting(DingtalkExportDocument::getDentryUuid)
+                .containsExactly("doc-success", "doc-skipped");
+    }
+
     private DingtalkExportJob newJob(String jobId, LocalDateTime now) {
         DingtalkExportJob job = new DingtalkExportJob();
         job.setJobId(jobId);

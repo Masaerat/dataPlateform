@@ -18,6 +18,9 @@ public interface DingtalkExportDocumentMapper {
     List<DingtalkExportDocument> findByJobIdAndStatus(@Param("jobId") String jobId,
                                                       @Param("status") DingtalkExportDocumentStatus status);
 
+    List<DingtalkExportDocument> findByJobIdAndStatuses(@Param("jobId") String jobId,
+                                                        @Param("statuses") List<DingtalkExportDocumentStatus> statuses);
+
     List<DingtalkDocumentStatusCount> countByJobIdGroupByStatus(String jobId);
 
     List<DingtalkExportDocument> findActiveDocumentsStartedBefore(@Param("jobId") String jobId,

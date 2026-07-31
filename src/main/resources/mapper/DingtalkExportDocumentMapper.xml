@@ -57,6 +57,17 @@
         ORDER BY id
     </select>
 
+    <select id="findByJobIdAndStatuses" resultMap="DocumentResultMap">
+        SELECT *
+        FROM dingtalk_export_document
+        WHERE job_id = #{jobId}
+          AND status IN
+          <foreach collection="statuses" item="status" open="(" separator="," close=")">
+              #{status}
+          </foreach>
+        ORDER BY id
+    </select>
+
     <select id="countByJobIdGroupByStatus" resultType="com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentStatusCount">
         SELECT status, COUNT(*) AS count
         FROM dingtalk_export_document
