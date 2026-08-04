@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,7 +87,7 @@ public class ZipDocumentPackageService implements DocumentPackageService {
                 if (!Files.exists(localPath)) {
                     continue;
                 }
-                if (addPath(zip, outputRoot, localPath)) {
+                if (addPath(zip, outputRoot, document, localPath)) {
                     packagedDocs++;
                 }
             }
@@ -100,9 +101,12 @@ public class ZipDocumentPackageService implements DocumentPackageService {
     /**
      * 将文件或目录内容加入 ZIP 包。
      */
-    private boolean addPath(ZipOutputStream zip, Path outputRoot, Path localPath) throws IOException {
+    private boolean addPath(ZipOutputStream zip,
+                            Path outputRoot,
+                            DingtalkExportDocument document,
+                            Path localPath) throws IOException {
         if (Files.isRegularFile(localPath)) {
-            addFile(zip, outputRoot, localPath);
+            addFile(zip, outputRoot, document, localPath, localPath);
             return true;
         }
         if (!Files.isDirectory(localPath)) {
@@ -111,7 +115,7 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         final boolean[] added = {false};
         try (var paths = Files.walk(localPath)) {
             for (Path file : paths.filter(Files::isRegularFile).toList()) {
-                addFile(zip, outputRoot, file);
+                addFile(zip, outputRoot, document, localPath, file);
                 added[0] = true;
             }
         }
@@ -121,8 +125,12 @@ public class ZipDocumentPackageService implements DocumentPackageService {
     /**
      * 将单个文件写入 ZIP 包。
      */
-    private void addFile(ZipOutputStream zip, Path outputRoot, Path file) throws IOException {
-        String entryName = entryName(outputRoot, file);
+    private void addFile(ZipOutputStream zip,
+                         Path outputRoot,
+                         DingtalkExportDocument document,
+                         Path documentRoot,
+                         Path file) throws IOException {
+        String entryName = entryName(outputRoot, document, documentRoot, file);
         zip.putNextEntry(new ZipEntry(entryName));
         Files.copy(file, zip);
         zip.closeEntry();
@@ -131,12 +139,38 @@ public class ZipDocumentPackageService implements DocumentPackageService {
     /**
      * 计算文件在 ZIP 包中的相对条目名称。
      */
-    private String entryName(Path outputRoot, Path file) {
+    private String entryName(Path outputRoot, DingtalkExportDocument document, Path documentRoot, Path file) {
         Path absoluteFile = file.toAbsolutePath().normalize();
+        Path absoluteDocumentRoot = documentRoot.toAbsolutePath().normalize();
         Path relative = absoluteFile.startsWith(outputRoot)
                 ? outputRoot.relativize(absoluteFile)
-                : absoluteFile.getFileName();
+                : fallbackEntryPath(document, absoluteDocumentRoot, absoluteFile);
         return relative.toString().replace('\\', '/');
+    }
+
+    private Path fallbackEntryPath(DingtalkExportDocument document, Path documentRoot, Path file) {
+        Path sourcePath = sourcePathEntry(document);
+        if (Files.isDirectory(documentRoot) && file.startsWith(documentRoot)) {
+            return sourcePath.resolve(documentRoot.relativize(file));
+        }
+        if (sourcePath.getFileName() == null) {
+            return file.getFileName();
+        }
+        return sourcePath;
+    }
+
+    private Path sourcePathEntry(DingtalkExportDocument document) {
+        List<String> segments = new ArrayList<>(parseSourcePath(document.getSourcePathJson()));
+        if (segments.isEmpty() && document.getDocName() != null && !document.getDocName().isBlank()) {
+            segments.add(document.getDocName());
+        }
+        Path path = Path.of("");
+        for (String segment : segments) {
+            if (segment != null && !segment.isBlank()) {
+                path = path.resolve(segment);
+            }
+        }
+        return path;
     }
 
     /**

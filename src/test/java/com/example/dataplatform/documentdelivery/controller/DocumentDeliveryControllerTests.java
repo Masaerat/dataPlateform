@@ -98,6 +98,21 @@ class DocumentDeliveryControllerTests {
     }
 
     @Test
+    void returnsParamErrorWhenRefreshPolicyIsBlank() throws Exception {
+        mockMvc.perform(post("/api/document-deliveries")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "path": "知识库/目录A",
+                                  "includeSubfolders": true,
+                                  "refreshPolicy": ""
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("PARAM_ERROR"));
+    }
+
+    @Test
     void downloadsReadyPackage() throws Exception {
         Path packagePath = Files.createFile(tempDir.resolve("del_001.zip"));
         Files.write(packagePath, new byte[]{1, 2, 3});

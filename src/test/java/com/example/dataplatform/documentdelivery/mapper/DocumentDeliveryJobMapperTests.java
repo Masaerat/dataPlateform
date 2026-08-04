@@ -40,17 +40,17 @@ class DocumentDeliveryJobMapperTests {
         assertThat(found.getSourcePath()).isEqualTo("知识库/目录A");
         assertThat(found.getStatus()).isEqualTo(DocumentDeliveryStatus.PENDING);
 
-        found.setStatus(DocumentDeliveryStatus.SUCCESS);
-        found.setExportJobId("exp_mapper_001");
-        found.setPackagePath("E:/exports/dingtalk/.packages/del_mapper_001.zip");
-        found.setPackageSizeBytes(128L);
-        found.setTotalDocs(2);
-        found.setExportedDocs(2);
-        found.setFailedDocs(0);
-        found.setFinishedAt(now.plusSeconds(1));
-        found.setUpdatedAt(now.plusSeconds(1));
+        job.setStatus(DocumentDeliveryStatus.SUCCESS);
+        job.setExportJobId("exp_mapper_001");
+        job.setPackagePath("E:/exports/dingtalk/.packages/del_mapper_001.zip");
+        job.setPackageSizeBytes(128L);
+        job.setTotalDocs(2);
+        job.setExportedDocs(2);
+        job.setFailedDocs(0);
+        job.setFinishedAt(now.plusSeconds(1));
+        job.setUpdatedAt(now.plusSeconds(1));
 
-        assertThat(mapper.update(found)).isEqualTo(1);
+        assertThat(mapper.update(job)).isEqualTo(1);
         DocumentDeliveryJob updated = mapper.findByDeliveryId("del_mapper_001");
         assertThat(updated.getStatus()).isEqualTo(DocumentDeliveryStatus.SUCCESS);
         assertThat(updated.getExportJobId()).isEqualTo("exp_mapper_001");

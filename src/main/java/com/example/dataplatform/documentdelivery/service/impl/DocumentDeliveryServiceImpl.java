@@ -246,10 +246,17 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
      */
     private void fail(DocumentDeliveryJob job, Exception exception) {
         if (exception instanceof BusinessException businessException) {
-            fail(job, businessException.getErrorCode(), businessException.getMessage());
+            fail(job, deliveryErrorCode(businessException.getErrorCode()), businessException.getMessage());
             return;
         }
         fail(job, ErrorCode.DOCUMENT_DELIVERY_EXPORT_FAILED, exception.getMessage());
+    }
+
+    private ErrorCode deliveryErrorCode(ErrorCode errorCode) {
+        if (errorCode == ErrorCode.DINGTALK_WORKSPACE_NOT_FOUND || errorCode == ErrorCode.DINGTALK_NODE_NOT_FOUND) {
+            return ErrorCode.DOCUMENT_DELIVERY_PATH_NOT_FOUND;
+        }
+        return errorCode;
     }
 
     /**

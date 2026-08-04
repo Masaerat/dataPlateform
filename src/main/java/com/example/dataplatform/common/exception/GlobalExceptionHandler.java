@@ -3,6 +3,7 @@ package com.example.dataplatform.common.exception;
 import com.example.dataplatform.common.result.ApiError;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -34,6 +35,14 @@ public class GlobalExceptionHandler {
                 .map(error -> error.getField() + " " + error.getDefaultMessage())
                 .orElse("Request validation failed");
         return ResponseEntity.badRequest().body(ApiError.of(ErrorCode.PARAM_ERROR.name(), message));
+    }
+
+    /**
+     * 处理 JSON 请求体无法读取或枚举值无法转换等错误。
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiError> handleHttpMessageNotReadableException(HttpMessageNotReadableException exception) {
+        return ResponseEntity.badRequest().body(ApiError.of(ErrorCode.PARAM_ERROR.name(), "Request body is invalid"));
     }
 
     /**

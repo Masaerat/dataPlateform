@@ -61,6 +61,35 @@ class ZipDocumentPackageServiceTests {
                 .hasMessageContaining("No packageable documents");
     }
 
+    @Test
+    void packagesDocumentsOutsideOutputRootUsingSourcePath() throws IOException {
+        Path outputRoot = Files.createDirectories(tempDir.resolve("delivery-output"));
+        Path historicalRoot = Files.createDirectories(tempDir.resolve("historical-output"));
+        Path docA = Files.createDirectories(historicalRoot.resolve("old-a"));
+        Files.writeString(docA.resolve("manifest.json"), "{\"name\":\"文档A\"}");
+        Path docB = Files.createDirectories(historicalRoot.resolve("old-b"));
+        Files.writeString(docB.resolve("manifest.json"), "{\"name\":\"文档B\"}");
+
+        DingtalkExportDocument successA = document("文档A", "[\"版本资料\",\"V1.6\",\"文档A\"]",
+                docA.toString(), null, null);
+        DingtalkExportDocument successB = document("文档B", "[\"版本资料\",\"V1.6\",\"文档B\"]",
+                docB.toString(), null, null);
+
+        DocumentPackageResult result = service.packageExport(
+                "del_zip_historical",
+                outputRoot.toString(),
+                List.of(successA, successB),
+                List.of()
+        );
+
+        assertThat(result.packagedDocs()).isEqualTo(2);
+        try (ZipFile zipFile = new ZipFile(result.packagePath().toFile())) {
+            assertThat(zipFile.getEntry("版本资料/V1.6/文档A/manifest.json")).isNotNull();
+            assertThat(zipFile.getEntry("版本资料/V1.6/文档B/manifest.json")).isNotNull();
+            assertThat(zipFile.getEntry("manifest.json")).isNull();
+        }
+    }
+
     private DingtalkExportDocument document(String docName, String sourcePathJson, String localPath,
                                             String errorCode, String errorMessage) {
         DingtalkExportDocument document = new DingtalkExportDocument();

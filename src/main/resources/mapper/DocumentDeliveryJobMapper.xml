@@ -65,6 +65,6 @@
             finished_at = #{finishedAt},
             expires_at = #{expiresAt},
             updated_at = #{updatedAt}
-        WHERE id = #{id}
+        WHERE delivery_id = #{deliveryId}
     </update>
 </mapper>

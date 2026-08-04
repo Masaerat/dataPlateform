@@ -1,6 +1,7 @@
 package com.example.dataplatform.documentdelivery.service.impl;
 
 import com.example.dataplatform.common.exception.BusinessException;
+import com.example.dataplatform.common.exception.ErrorCode;
 import com.example.dataplatform.config.DingtalkExportProperties;
 import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
@@ -124,6 +125,23 @@ class DocumentDeliveryServiceImplTests {
         assertThatThrownBy(() -> service.create(request))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("FORCE_REFRESH");
+    }
+
+    @Test
+    void recordsPathNotFoundWhenDingtalkNodeIsMissing() {
+        properties.setDeliveryOutputDirectory("E:/exports/dingtalk-delivery");
+        DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
+        request.setPath("知识库/不存在目录");
+        request.setRefreshPolicy(DocumentRefreshPolicy.REFRESH_IF_STALE);
+        when(pathResolveService.resolve("知识库/不存在目录"))
+                .thenThrow(new BusinessException(ErrorCode.DINGTALK_NODE_NOT_FOUND, "Node not found: 不存在目录"));
+
+        DocumentDeliveryCreateResponse response = service.create(request);
+
+        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryId(response.getDeliveryId());
+        assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
+        assertThat(saved.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_NOT_FOUND.name());
+        assertThat(saved.getErrorMessage()).contains("Node not found");
     }
 
     private DocumentDeliveryJob newJob(String deliveryId, DocumentDeliveryStatus status) {
