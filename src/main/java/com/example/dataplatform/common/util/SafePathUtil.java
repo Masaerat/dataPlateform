@@ -22,7 +22,11 @@ public final class SafePathUtil {
         if (name == null || name.isBlank()) {
             return "untitled";
         }
-        String sanitized = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        String trimmed = name.trim();
+        if (".".equals(trimmed) || "..".equals(trimmed)) {
+            return "untitled";
+        }
+        String sanitized = trimmed.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
         return sanitized.isEmpty() ? "untitled" : sanitized;
     }
 

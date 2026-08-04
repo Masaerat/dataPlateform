@@ -3,6 +3,8 @@ package com.example.dataplatform.common.util;
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 
@@ -13,6 +15,12 @@ class SafePathUtilTests {
     @Test
     void sanitizesInvalidFileNameCharacters() {
         assertThat(SafePathUtil.sanitizeName("验收:报告/v1.4?")).isEqualTo("验收_报告_v1.4_");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {".", ".."})
+    void replacesRelativePathSegmentsWithUntitled(String name) {
+        assertThat(SafePathUtil.sanitizeName(name)).isEqualTo("untitled");
     }
 
     @Test

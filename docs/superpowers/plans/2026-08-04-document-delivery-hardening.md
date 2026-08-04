@@ -148,7 +148,7 @@ git commit -m "feat: tighten document delivery api contract"
 - Consumes: `DingtalkExportDocument.sourcePathJson`、`docName`、`dentryUuid`。
 - Produces: `String SafeZipEntryNamePolicy.entryName(DingtalkExportDocument document, Path relativeFile)`；临时 ZIP 原子发布。
 
-- [ ] **Step 1: 编写恶意路径和重名测试**
+- [x] **Step 1: 编写恶意路径和重名测试**
 
 ```java
 @ParameterizedTest
@@ -165,7 +165,7 @@ void neverProducesTraversalEntry(String segment) {
 
 增加两个文档清洗后同名时仍能同时进入 ZIP 的测试，断言两个条目名称不同且均可读取。
 
-- [ ] **Step 2: 运行测试并确认失败**
+- [x] **Step 2: 运行测试并确认失败**
 
 Run:
 
@@ -175,7 +175,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=SafeZipEntryNamePolicyTests,ZipDo
 
 Expected: 策略类不存在或 ZIP 出现危险/重复条目而失败。
 
-- [ ] **Step 3: 实现 ZIP 条目策略**
+- [x] **Step 3: 实现 ZIP 条目策略**
 
 `SafeZipEntryNamePolicy` 必须逐段调用强化后的 `SafePathUtil.sanitizeName`，把 `.`、`..`、空段替换为 `untitled`，去除盘符和开头分隔符。清洗冲突时使用：
 
@@ -191,7 +191,7 @@ if (entry.startsWith("/") || entry.contains("../") || entry.contains("..\\")) {
 }
 ```
 
-- [ ] **Step 4: 使用 `.part` 文件生成 ZIP**
+- [x] **Step 4: 使用 `.part` 文件生成 ZIP**
 
 `packageExport` 写入：
 
@@ -201,7 +201,7 @@ if (entry.startsWith("/") || entry.contains("../") || entry.contains("..\\")) {
 
 关闭 `ZipOutputStream` 后使用 `Files.move` 加 `ATOMIC_MOVE` 和 `REPLACE_EXISTING` 发布；文件系统不支持原子移动时退化为同目录 `REPLACE_EXISTING`。异常路径删除 `.part`。
 
-- [ ] **Step 5: 运行测试**
+- [x] **Step 5: 运行测试**
 
 Run:
 
@@ -211,7 +211,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=SafePathUtilTests,SafeZipEntryNam
 
 Expected: 全部通过。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```powershell
 git add src/main/java/com/example/dataplatform/common/util/SafePathUtil.java src/main/java/com/example/dataplatform/common/exception/ErrorCode.java src/main/java/com/example/dataplatform/documentdelivery/service/impl src/test/java/com/example/dataplatform/common/util src/test/java/com/example/dataplatform/documentdelivery/service/impl

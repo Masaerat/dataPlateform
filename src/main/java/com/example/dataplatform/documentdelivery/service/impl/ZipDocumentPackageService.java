@@ -10,12 +10,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.nio.file.StandardCopyOption;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -28,6 +31,7 @@ public class ZipDocumentPackageService implements DocumentPackageService {
     };
 
     private final ObjectMapper objectMapper;
+    private final SafeZipEntryNamePolicy entryNamePolicy;
 
     /**
      * 创建 ZipDocumentPackageService 实例并注入所需依赖。
@@ -41,6 +45,7 @@ public class ZipDocumentPackageService implements DocumentPackageService {
      */
     public ZipDocumentPackageService(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+        this.entryNamePolicy = new SafeZipEntryNamePolicy(objectMapper);
     }
 
     /**
@@ -54,17 +59,25 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         Path outputRoot = Path.of(outputDirectory).toAbsolutePath().normalize();
         Path packageDirectory = outputRoot.resolve(".packages");
         Path packagePath = packageDirectory.resolve(deliveryId + ".zip");
+        Path partPath = packageDirectory.resolve(deliveryId + ".zip.part");
         try {
             Files.createDirectories(packageDirectory);
-            int packagedDocs = writeZip(packagePath, outputRoot, packageableDocuments, failedDocuments);
+            Files.deleteIfExists(partPath);
+            int packagedDocs = writeZip(partPath, packageableDocuments, failedDocuments);
             if (packagedDocs == 0) {
-                Files.deleteIfExists(packagePath);
                 throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_PACKAGE_FAILED, "No packageable documents found");
             }
+            publish(partPath, packagePath);
             return new DocumentPackageResult(packagePath, Files.size(packagePath), packagedDocs, failedDocuments.size());
         } catch (BusinessException exception) {
+            deletePartFile(partPath);
             throw exception;
         } catch (IOException exception) {
+            deletePartFile(partPath);
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_PACKAGE_FAILED,
+                    "Failed to package document delivery: " + exception.getMessage());
+        } catch (RuntimeException exception) {
+            deletePartFile(partPath);
             throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_PACKAGE_FAILED,
                     "Failed to package document delivery: " + exception.getMessage());
         }
@@ -74,10 +87,14 @@ public class ZipDocumentPackageService implements DocumentPackageService {
      * 写入交付 ZIP 的正文文件和失败报告。
      */
     private int writeZip(Path packagePath,
-                         Path outputRoot,
                          List<DingtalkExportDocument> packageableDocuments,
                          List<DingtalkExportDocument> failedDocuments) throws IOException {
         int packagedDocs = 0;
+        Set<String> usedEntryNames = new HashSet<>();
+        Set<String> usedDocumentRoots = new HashSet<>();
+        if (!failedDocuments.isEmpty()) {
+            usedEntryNames.add("_failed-documents.json");
+        }
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(packagePath))) {
             for (DingtalkExportDocument document : packageableDocuments) {
                 if (document.getLocalPath() == null || document.getLocalPath().isBlank()) {
@@ -87,7 +104,7 @@ public class ZipDocumentPackageService implements DocumentPackageService {
                 if (!Files.exists(localPath)) {
                     continue;
                 }
-                if (addPath(zip, outputRoot, document, localPath)) {
+                if (addPath(zip, document, localPath, usedDocumentRoots, usedEntryNames)) {
                     packagedDocs++;
                 }
             }
@@ -102,75 +119,89 @@ public class ZipDocumentPackageService implements DocumentPackageService {
      * 将文件或目录内容加入 ZIP 包。
      */
     private boolean addPath(ZipOutputStream zip,
-                            Path outputRoot,
                             DingtalkExportDocument document,
-                            Path localPath) throws IOException {
+                            Path localPath,
+                            Set<String> usedDocumentRoots,
+                            Set<String> usedEntryNames) throws IOException {
+        List<Path> files;
         if (Files.isRegularFile(localPath)) {
-            addFile(zip, outputRoot, document, localPath, localPath);
-            return true;
-        }
-        if (!Files.isDirectory(localPath)) {
+            files = List.of(localPath);
+        } else if (Files.isDirectory(localPath)) {
+            try (var paths = Files.walk(localPath)) {
+                files = paths.filter(Files::isRegularFile).toList();
+            }
+        } else {
             return false;
         }
-        final boolean[] added = {false};
-        try (var paths = Files.walk(localPath)) {
-            for (Path file : paths.filter(Files::isRegularFile).toList()) {
-                addFile(zip, outputRoot, document, localPath, file);
-                added[0] = true;
-            }
+        if (files.isEmpty()) {
+            return false;
         }
-        return added[0];
+
+        boolean appendUuid = reserveDocumentRoot(document, usedDocumentRoots);
+        for (Path file : files) {
+            Path relativeFile = Files.isDirectory(localPath) ? localPath.relativize(file) : Path.of("");
+            addFile(zip, document, relativeFile, file, appendUuid, usedEntryNames);
+        }
+        return true;
     }
 
     /**
      * 将单个文件写入 ZIP 包。
      */
     private void addFile(ZipOutputStream zip,
-                         Path outputRoot,
                          DingtalkExportDocument document,
-                         Path documentRoot,
-                         Path file) throws IOException {
-        String entryName = entryName(outputRoot, document, documentRoot, file);
+                         Path relativeFile,
+                         Path file,
+                         boolean appendUuid,
+                         Set<String> usedEntryNames) throws IOException {
+        String entryName = entryName(document, relativeFile, appendUuid, usedEntryNames);
         zip.putNextEntry(new ZipEntry(entryName));
         Files.copy(file, zip);
         zip.closeEntry();
     }
 
-    /**
-     * 计算文件在 ZIP 包中的相对条目名称。
-     */
-    private String entryName(Path outputRoot, DingtalkExportDocument document, Path documentRoot, Path file) {
-        Path absoluteFile = file.toAbsolutePath().normalize();
-        Path absoluteDocumentRoot = documentRoot.toAbsolutePath().normalize();
-        Path relative = absoluteFile.startsWith(outputRoot)
-                ? outputRoot.relativize(absoluteFile)
-                : fallbackEntryPath(document, absoluteDocumentRoot, absoluteFile);
-        return relative.toString().replace('\\', '/');
+    private boolean reserveDocumentRoot(DingtalkExportDocument document, Set<String> usedDocumentRoots) {
+        String root = entryNamePolicy.entryName(document, Path.of(""));
+        if (usedDocumentRoots.add(root)) {
+            return false;
+        }
+        String suffixedRoot = entryNamePolicy.entryNameWithUuidSuffix(document, Path.of(""));
+        if (usedDocumentRoots.add(suffixedRoot)) {
+            return true;
+        }
+        throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_PACKAGE_FAILED,
+                "Unable to create a unique ZIP entry for document: " + document.getDentryUuid());
     }
 
-    private Path fallbackEntryPath(DingtalkExportDocument document, Path documentRoot, Path file) {
-        Path sourcePath = sourcePathEntry(document);
-        if (Files.isDirectory(documentRoot) && file.startsWith(documentRoot)) {
-            return sourcePath.resolve(documentRoot.relativize(file));
+    private String entryName(DingtalkExportDocument document,
+                             Path relativeFile,
+                             boolean appendUuid,
+                             Set<String> usedEntryNames) {
+        String entryName = appendUuid
+                ? entryNamePolicy.entryNameWithUuidSuffix(document, relativeFile)
+                : entryNamePolicy.entryName(document, relativeFile);
+        if (!usedEntryNames.add(entryName)) {
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_PACKAGE_FAILED,
+                    "Unable to create a unique ZIP entry for document: " + document.getDentryUuid());
         }
-        if (sourcePath.getFileName() == null) {
-            return file.getFileName();
-        }
-        return sourcePath;
+        return entryName;
     }
 
-    private Path sourcePathEntry(DingtalkExportDocument document) {
-        List<String> segments = new ArrayList<>(parseSourcePath(document.getSourcePathJson()));
-        if (segments.isEmpty() && document.getDocName() != null && !document.getDocName().isBlank()) {
-            segments.add(document.getDocName());
+    private void publish(Path partPath, Path packagePath) throws IOException {
+        try {
+            Files.move(partPath, packagePath,
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException exception) {
+            Files.move(partPath, packagePath, StandardCopyOption.REPLACE_EXISTING);
         }
-        Path path = Path.of("");
-        for (String segment : segments) {
-            if (segment != null && !segment.isBlank()) {
-                path = path.resolve(segment);
-            }
+    }
+
+    private void deletePartFile(Path partPath) {
+        try {
+            Files.deleteIfExists(partPath);
+        } catch (IOException ignored) {
+            // 保留原始打包异常，残留临时文件由生命周期清理任务兜底。
         }
-        return path;
     }
 
     /**
