@@ -20,6 +20,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -61,7 +62,8 @@ class DocumentDeliveryControllerTests {
                                   "refreshPolicy": "REFRESH_IF_STALE"
                                 }
                                 """))
-                .andExpect(status().isOk())
+                .andExpect(status().isAccepted())
+                .andExpect(header().string(HttpHeaders.LOCATION, "/api/document-deliveries/del_001"))
                 .andExpect(jsonPath("$.deliveryId").value("del_001"))
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.sourceType").value("DINGTALK_WIKI"));
@@ -85,6 +87,31 @@ class DocumentDeliveryControllerTests {
                 .andExpect(jsonPath("$.deliveryId").value("del_001"))
                 .andExpect(jsonPath("$.status").value("SUCCESS"))
                 .andExpect(jsonPath("$.downloadUrl").value("/api/document-deliveries/del_001/download"));
+    }
+
+    @Test
+    void getsFailedDeliveryJobWithStructuredError() throws Exception {
+        DocumentDeliveryJobResponse response = new DocumentDeliveryJobResponse();
+        response.setDeliveryId("del_failed");
+        response.setStatus(DocumentDeliveryStatus.FAILED);
+        response.setPath("知识库/不存在目录");
+        response.setSourceType(DocumentSourceType.DINGTALK_WIKI);
+        response.setErrorCode("DOCUMENT_DELIVERY_PATH_NOT_FOUND");
+        response.setErrorMessage("目录不存在");
+        when(deliveryService.get("del_failed")).thenReturn(response);
+
+        mockMvc.perform(get("/api/document-deliveries/del_failed"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED"))
+                .andExpect(jsonPath("$.errorCode").value("DOCUMENT_DELIVERY_PATH_NOT_FOUND"))
+                .andExpect(jsonPath("$.errorMessage").value("目录不存在"));
+    }
+
+    @Test
+    void responseTypeDoesNotExposeInternalMetadata() {
+        assertThat(DocumentDeliveryJobResponse.class.getDeclaredFields())
+                .extracting(java.lang.reflect.Field::getName)
+                .doesNotContain("packagePath", "exportJobId");
     }
 
     @Test

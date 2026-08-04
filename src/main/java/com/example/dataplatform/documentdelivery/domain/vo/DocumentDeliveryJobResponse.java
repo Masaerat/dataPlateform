@@ -15,8 +15,6 @@ public class DocumentDeliveryJobResponse {
     private DocumentDeliveryStatus status;
     private String path;
     private DocumentSourceType sourceType;
-    private String exportJobId;
-    private String packagePath;
     private Long packageSizeBytes;
     private String downloadUrl;
     private Integer totalDocs;
@@ -26,4 +24,6 @@ public class DocumentDeliveryJobResponse {
     private LocalDateTime finishedAt;
     private LocalDateTime expiresAt;
     private String message;
+    private String errorCode;
+    private String errorMessage;
 }

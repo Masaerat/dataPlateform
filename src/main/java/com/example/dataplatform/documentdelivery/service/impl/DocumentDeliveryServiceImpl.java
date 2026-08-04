@@ -80,9 +80,12 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
      */
     @Override
     public DocumentDeliveryCreateResponse create(DocumentDeliveryCreateRequest request) {
-        if (request.getRefreshPolicy() == DocumentRefreshPolicy.FORCE_REFRESH) {
+        DocumentRefreshPolicy refreshPolicy = request.getRefreshPolicy() == null
+                ? DocumentRefreshPolicy.REFRESH_IF_STALE
+                : request.getRefreshPolicy();
+        if (refreshPolicy != DocumentRefreshPolicy.REFRESH_IF_STALE) {
             throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED,
-                    "FORCE_REFRESH is not supported in document delivery v1");
+                    "当前版本仅支持 REFRESH_IF_STALE");
         }
         LocalDateTime now = LocalDateTime.now();
         DocumentDeliveryJob job = new DocumentDeliveryJob();
@@ -90,9 +93,7 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
         job.setSourcePath(request.getPath());
         job.setIncludeSubfolders(request.getIncludeSubfolders() == null || request.getIncludeSubfolders());
-        job.setRefreshPolicy(request.getRefreshPolicy() == null
-                ? DocumentRefreshPolicy.REFRESH_IF_STALE
-                : request.getRefreshPolicy());
+        job.setRefreshPolicy(refreshPolicy);
         job.setStatus(DocumentDeliveryStatus.PENDING);
         job.setTotalDocs(0);
         job.setExportedDocs(0);
@@ -294,8 +295,6 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         response.setStatus(job.getStatus());
         response.setPath(job.getSourcePath());
         response.setSourceType(job.getSourceType());
-        response.setExportJobId(job.getExportJobId());
-        response.setPackagePath(job.getPackagePath());
         response.setPackageSizeBytes(job.getPackageSizeBytes());
         response.setDownloadUrl(job.getStatus() == DocumentDeliveryStatus.SUCCESS
                 ? "/api/document-deliveries/" + job.getDeliveryId() + "/download"
@@ -307,6 +306,8 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         response.setFinishedAt(job.getFinishedAt());
         response.setExpiresAt(job.getExpiresAt());
         response.setMessage(job.getMessage());
+        response.setErrorCode(job.getErrorCode());
+        response.setErrorMessage(job.getErrorMessage());
         return response;
     }
 

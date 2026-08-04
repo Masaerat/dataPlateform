@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class DocumentDeliveryServiceImplTests {
@@ -123,8 +124,25 @@ class DocumentDeliveryServiceImplTests {
         request.setRefreshPolicy(DocumentRefreshPolicy.FORCE_REFRESH);
 
         assertThatThrownBy(() -> service.create(request))
-                .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("FORCE_REFRESH");
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode())
+                                .isEqualTo(ErrorCode.DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED));
+        assertThat(deliveryJobMapper.isEmpty()).isTrue();
+        verifyNoInteractions(exportService);
+    }
+
+    @Test
+    void rejectsUseCacheForCurrentVersion() {
+        DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
+        request.setPath("知识库/目录A");
+        request.setRefreshPolicy(DocumentRefreshPolicy.USE_CACHE);
+
+        assertThatThrownBy(() -> service.create(request))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode())
+                                .isEqualTo(ErrorCode.DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED));
+        assertThat(deliveryJobMapper.isEmpty()).isTrue();
+        verifyNoInteractions(exportService);
     }
 
     @Test
@@ -142,6 +160,21 @@ class DocumentDeliveryServiceImplTests {
         assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
         assertThat(saved.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_NOT_FOUND.name());
         assertThat(saved.getErrorMessage()).contains("Node not found");
+    }
+
+    @Test
+    void returnsStructuredFailureWithoutInternalMetadata() {
+        DocumentDeliveryJob job = newJob("del_failed", DocumentDeliveryStatus.FAILED);
+        job.setExportJobId("exp_internal");
+        job.setPackagePath("E:/internal/del_failed.zip");
+        job.setErrorCode(ErrorCode.DOCUMENT_DELIVERY_PATH_NOT_FOUND.name());
+        job.setErrorMessage("目录不存在");
+        deliveryJobMapper.insert(job);
+
+        var response = service.get("del_failed");
+
+        assertThat(response.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_NOT_FOUND.name());
+        assertThat(response.getErrorMessage()).isEqualTo("目录不存在");
     }
 
     private DocumentDeliveryJob newJob(String deliveryId, DocumentDeliveryStatus status) {
@@ -163,6 +196,10 @@ class DocumentDeliveryServiceImplTests {
 
     private static class InMemoryDeliveryJobMapper implements DocumentDeliveryJobMapper {
         private final Map<String, DocumentDeliveryJob> jobs = new LinkedHashMap<>();
+
+        private boolean isEmpty() {
+            return jobs.isEmpty();
+        }
 
         @Override
         public int insert(DocumentDeliveryJob job) {

@@ -18,6 +18,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URI;
+
 /**
  * 文档交付接口控制器。
  */
@@ -37,8 +39,12 @@ public class DocumentDeliveryController {
      * 创建任务并触发异步处理流程。
      */
     @PostMapping
-    public DocumentDeliveryCreateResponse create(@Valid @RequestBody DocumentDeliveryCreateRequest request) {
-        return deliveryService.create(request);
+    public ResponseEntity<DocumentDeliveryCreateResponse> create(
+            @Valid @RequestBody DocumentDeliveryCreateRequest request) {
+        DocumentDeliveryCreateResponse response = deliveryService.create(request);
+        return ResponseEntity.accepted()
+                .location(URI.create("/api/document-deliveries/" + response.getDeliveryId()))
+                .body(response);
     }
 
     /**

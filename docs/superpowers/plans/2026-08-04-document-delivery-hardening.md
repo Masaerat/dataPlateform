@@ -50,7 +50,7 @@
 - Consumes: `DocumentDeliveryCreateRequest.refreshPolicy`、`DocumentDeliveryJob.errorCode/errorMessage`。
 - Produces: 只接受 `REFRESH_IF_STALE` 的创建接口；不含内部路径的 `DocumentDeliveryJobResponse`；`202 Accepted` 创建响应。
 
-- [ ] **Step 1: 编写刷新策略失败测试**
+- [x] **Step 1: 编写刷新策略失败测试**
 
 ```java
 @Test
@@ -66,7 +66,7 @@ void rejectsUseCacheInCurrentVersion() {
 }
 ```
 
-- [ ] **Step 2: 编写外部响应字段测试**
+- [x] **Step 2: 编写外部响应字段测试**
 
 ```java
 mockMvc.perform(get("/api/document-deliveries/del_001"))
@@ -77,7 +77,7 @@ mockMvc.perform(get("/api/document-deliveries/del_001"))
         .andExpect(jsonPath("$.exportJobId").doesNotExist());
 ```
 
-- [ ] **Step 3: 运行测试并确认失败**
+- [x] **Step 3: 运行测试并确认失败**
 
 Run:
 
@@ -87,7 +87,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryServiceImplTests,
 
 Expected: `USE_CACHE` 未被拒绝、响应缺少结构化错误或仍包含内部字段而失败。
 
-- [ ] **Step 4: 实现唯一支持策略和响应收敛**
+- [x] **Step 4: 实现唯一支持策略和响应收敛**
 
 在 `create` 开头统一判断：
 
@@ -116,7 +116,7 @@ private String errorMessage;
 Location: /api/document-deliveries/{deliveryId}
 ```
 
-- [ ] **Step 5: 运行相关测试**
+- [x] **Step 5: 运行相关测试**
 
 Run:
 
@@ -126,7 +126,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryServiceImplTests,
 
 Expected: 全部通过。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```powershell
 git add src/main/java/com/example/dataplatform/documentdelivery src/main/java/com/example/dataplatform/common/exception src/test/java/com/example/dataplatform/documentdelivery src/test/java/com/example/dataplatform/dingtalk/controller/OpenApiDocumentationTests.java
