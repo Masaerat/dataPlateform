@@ -67,4 +67,16 @@
             updated_at = #{updatedAt}
         WHERE delivery_id = #{deliveryId}
     </update>
+
+    <update id="failNonTerminalJobsUpdatedBefore">
+        UPDATE document_delivery_job
+        SET status = 'FAILED',
+            message = #{message},
+            error_code = #{errorCode},
+            error_message = #{message},
+            finished_at = #{finishedAt},
+            updated_at = #{finishedAt}
+        WHERE status IN ('PENDING', 'RESOLVING', 'EXPORTING', 'PACKAGING')
+          AND updated_at &lt; #{cutoff}
+    </update>
 </mapper>

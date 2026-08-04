@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -177,6 +178,36 @@ class DocumentDeliveryServiceImplTests {
         assertThat(response.getErrorMessage()).isEqualTo("目录不存在");
     }
 
+    @Test
+    void marksPersistedJobFailedWhenDeliveryExecutorRejectsSubmission() {
+        Executor rejectingExecutor = command -> {
+            throw new RejectedExecutionException("queue full");
+        };
+        DocumentDeliveryServiceImpl rejectingService = new DocumentDeliveryServiceImpl(
+                deliveryJobMapper,
+                pathResolveService,
+                exportService,
+                exportDocumentMapper,
+                packageService,
+                rejectingExecutor,
+                properties
+        );
+        DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
+        request.setPath("知识库/目录A");
+        request.setRefreshPolicy(DocumentRefreshPolicy.REFRESH_IF_STALE);
+
+        assertThatThrownBy(() -> rejectingService.create(request))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_BUSY));
+
+        assertThat(deliveryJobMapper.jobs.values()).singleElement().satisfies(job -> {
+            assertThat(job.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
+            assertThat(job.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_BUSY.name());
+            assertThat(job.getFinishedAt()).isNotNull();
+        });
+        verifyNoInteractions(pathResolveService, exportService, packageService);
+    }
+
     private DocumentDeliveryJob newJob(String deliveryId, DocumentDeliveryStatus status) {
         LocalDateTime now = LocalDateTime.now();
         DocumentDeliveryJob job = new DocumentDeliveryJob();
@@ -217,6 +248,28 @@ class DocumentDeliveryServiceImplTests {
         public int update(DocumentDeliveryJob job) {
             jobs.put(job.getDeliveryId(), job);
             return 1;
+        }
+
+        @Override
+        public int failNonTerminalJobsUpdatedBefore(LocalDateTime cutoff,
+                                                    String errorCode,
+                                                    String message,
+                                                    LocalDateTime finishedAt) {
+            int updated = 0;
+            for (DocumentDeliveryJob job : jobs.values()) {
+                if (job.getUpdatedAt().isBefore(cutoff)
+                        && List.of(DocumentDeliveryStatus.PENDING, DocumentDeliveryStatus.RESOLVING,
+                        DocumentDeliveryStatus.EXPORTING, DocumentDeliveryStatus.PACKAGING).contains(job.getStatus())) {
+                    job.setStatus(DocumentDeliveryStatus.FAILED);
+                    job.setErrorCode(errorCode);
+                    job.setErrorMessage(message);
+                    job.setMessage(message);
+                    job.setFinishedAt(finishedAt);
+                    job.setUpdatedAt(finishedAt);
+                    updated++;
+                }
+            }
+            return updated;
         }
     }
 }

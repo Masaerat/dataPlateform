@@ -18,9 +18,11 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiError> handleBusinessException(BusinessException exception) {
-        HttpStatus status = exception.getErrorCode() == ErrorCode.NOT_FOUND
-                ? HttpStatus.NOT_FOUND
-                : HttpStatus.BAD_REQUEST;
+        HttpStatus status = switch (exception.getErrorCode()) {
+            case NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case DOCUMENT_DELIVERY_BUSY -> HttpStatus.SERVICE_UNAVAILABLE;
+            default -> HttpStatus.BAD_REQUEST;
+        };
         return ResponseEntity.status(status)
                 .body(ApiError.of(exception.getErrorCode().name(), exception.getMessage()));
     }

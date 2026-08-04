@@ -70,6 +70,27 @@ class DocumentDeliveryControllerTests {
     }
 
     @Test
+    void returnsServiceUnavailableWhenDeliveryExecutorIsBusy() throws Exception {
+        when(deliveryService.create(any()))
+                .thenThrow(new BusinessException(
+                        ErrorCode.DOCUMENT_DELIVERY_BUSY,
+                        "文档交付服务繁忙，请稍后重试。"
+                ));
+
+        mockMvc.perform(post("/api/document-deliveries")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "path": "知识库/目录A",
+                                  "includeSubfolders": true,
+                                  "refreshPolicy": "REFRESH_IF_STALE"
+                                }
+                                """))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("DOCUMENT_DELIVERY_BUSY"));
+    }
+
+    @Test
     void getsDeliveryJob() throws Exception {
         DocumentDeliveryJobResponse response = new DocumentDeliveryJobResponse();
         response.setDeliveryId("del_001");

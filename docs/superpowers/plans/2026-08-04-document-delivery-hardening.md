@@ -332,27 +332,30 @@ git commit -m "feat: publish immutable dingtalk document cache"
 - Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskScheduler.java`
 - Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentExportWorker.java`
 - Modify: `src/main/java/com/example/dataplatform/common/exception/ErrorCode.java`
+- Modify: `src/main/java/com/example/dataplatform/common/exception/GlobalExceptionHandler.java`
 - Create: `src/test/java/com/example/dataplatform/documentdelivery/recovery/DocumentDeliveryRecoveryServiceTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/controller/DocumentDeliveryControllerTests.java`
 - Modify: `src/test/java/com/example/dataplatform/documentdelivery/service/impl/DocumentDeliveryServiceImplTests.java`
 - Modify: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskSchedulerTests.java`
+- Modify: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentExportWorkerTests.java`
 
 **Interfaces:**
 - Consumes: 超过恢复阈值的非终态任务、线程池提交结果、文档取消信号。
 - Produces: `int failInterruptedJobs(LocalDateTime cutoff)`；错误码 `DOCUMENT_DELIVERY_INTERRUPTED` 和 `DOCUMENT_DELIVERY_BUSY`。
 
-- [ ] **Step 1: 编写启动恢复 mapper 和 service 测试**
+- [x] **Step 1: 编写启动恢复 mapper 和 service 测试**
 
 插入 `PENDING`、`EXPORTING`、`SUCCESS` 三条任务，调用恢复服务后断言前两条变为 `FAILED/DOCUMENT_DELIVERY_INTERRUPTED`，成功任务保持不变。
 
-- [ ] **Step 2: 编写线程池拒绝测试**
+- [x] **Step 2: 编写线程池拒绝测试**
 
-使用总是抛出 `RejectedExecutionException` 的 executor，调用 `create` 后断言数据库任务已变为 `FAILED`，异常错误码为 `DOCUMENT_DELIVERY_BUSY`。
+使用总是抛出 `RejectedExecutionException` 的 executor，调用 `create` 后断言数据库任务已变为 `FAILED`，异常错误码为 `DOCUMENT_DELIVERY_BUSY`，对外接口返回 HTTP 503。单篇文档 executor 拒绝时，该文档也必须进入失败终态。
 
-- [ ] **Step 3: 编写超时停止写入测试**
+- [x] **Step 3: 编写超时停止写入测试**
 
-worker 在受控阻塞点等待，触发超时后释放阻塞，断言取消信号阻止后续 `writer.writeDocument` 和缓存发布。
+worker 在受控阻塞点等待，触发超时后释放阻塞，断言取消信号阻止后续 `writer.writeDocument` 和缓存发布。并发文档超时时，一个尚未退出的 worker 不能阻塞其他文档收到取消信号。
 
-- [ ] **Step 4: 运行测试并确认失败**
+- [x] **Step 4: 运行测试并确认失败**
 
 Run:
 
@@ -362,7 +365,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryRecoveryServiceTe
 
 Expected: 缺少恢复查询、拒绝后仍为 `PENDING` 或超时 worker 继续写文件而失败。
 
-- [ ] **Step 5: 实现恢复和拒绝处理**
+- [x] **Step 5: 实现恢复和拒绝处理**
 
 mapper 增加：
 
@@ -376,7 +379,7 @@ int failNonTerminalJobsUpdatedBefore(
 
 `ApplicationRunner` 在启动完成后调用一次。`create` 捕获 `RejectedExecutionException`，先持久化失败状态再抛出 `DOCUMENT_DELIVERY_BUSY`。
 
-- [ ] **Step 6: 实现 cooperative cancellation**
+- [x] **Step 6: 实现 cooperative cancellation**
 
 调度器为每篇文档创建 `AtomicBoolean cancelled`，超时路径置为 `true`。worker 在准备目录、提交钉钉任务、轮询、下载附件和发布缓存前调用：
 
@@ -386,9 +389,9 @@ if (cancelled.get() || Thread.currentThread().isInterrupted()) {
 }
 ```
 
-调度器等待实际 worker 终止后再返回，不允许超时包装 future 先于 worker 完成最终收尾。
+调度器通过原子终态仲裁保证超时和成功只有一方可以落库。超时线程只发送取消信号，不阻塞 JDK 全局超时调度线程；最终仍等待实际 worker 终止后再返回，不允许超时包装 future 先于 worker 完成最终收尾。
 
-- [ ] **Step 7: 运行相关测试并提交**
+- [x] **Step 7: 运行相关测试并提交**
 
 Run:
 

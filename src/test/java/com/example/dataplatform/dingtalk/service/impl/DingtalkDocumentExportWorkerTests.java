@@ -22,10 +22,20 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class DingtalkDocumentExportWorkerTests {
     @TempDir
@@ -317,6 +327,37 @@ class DingtalkDocumentExportWorkerTests {
         assertThat(Files.readAllBytes(documentDirectory.resolve("attachments").resolve("account-sheet.xlsx")))
                 .containsExactly(13, 14, 15);
         assertThat(client.downloadedUrls).contains("https://example.test/files/release-package.rar");
+    }
+
+    @Test
+    void stopsBeforeDownloadAndWriteWhenCancellationArrivesAfterSubmit() throws Exception {
+        DingtalkExportDocument document = newDocument();
+        DingtalkClient client = mock(DingtalkClient.class);
+        LocalExportWriter writer = mock(LocalExportWriter.class);
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        CountDownLatch submitted = new CountDownLatch(1);
+        CountDownLatch releaseSubmit = new CountDownLatch(1);
+        Path staging = tempDir.resolve(".staging/exp_001/doc-1");
+        when(writer.prepareStagingDirectory(tempDir, "exp_001", "doc-1")).thenReturn(staging);
+        when(client.submitExport("operator-1", "doc-1", "markdown")).thenAnswer(invocation -> {
+            submitted.countDown();
+            releaseSubmit.await();
+            return new DingtalkExportSubmitResult("task-1", "https://example.test/document.md");
+        });
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client, writer, new DocxImageExtractor(), new MarkdownImageLocalizer(),
+                Duration.ofMillis(1), Duration.ofMillis(50));
+
+        CompletableFuture<DingtalkExportDocument> result = CompletableFuture.supplyAsync(() ->
+                worker.exportDocument("operator-1", document, tempDir, cancelled));
+        assertThat(submitted.await(1, TimeUnit.SECONDS)).isTrue();
+        cancelled.set(true);
+        releaseSubmit.countDown();
+
+        assertThat(result.get(2, TimeUnit.SECONDS).getStatus())
+                .isEqualTo(DingtalkExportDocumentStatus.FAILED);
+        verify(client, never()).downloadFile(any(), any());
+        verify(writer, never()).writeDocument(any(), any(), any(), any());
     }
 
     private DingtalkExportDocument newDocument() {

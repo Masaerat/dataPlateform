@@ -15,10 +15,12 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 按配置并发调度钉钉文档导出任务，并同步任务进度。
@@ -72,36 +74,83 @@ public class DingtalkDocumentTaskScheduler {
                 jobId, pendingDocuments.size(), jobOutputRoot);
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         for (var document : pendingDocuments) {
-            AtomicBoolean terminalUpdated = new AtomicBoolean(false);
-            CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                document.setStatus(DingtalkExportDocumentStatus.RUNNING);
-                document.setStartedAt(LocalDateTime.now());
-                document.setUpdatedAt(LocalDateTime.now());
-                documentMapper.updateProgress(document);
-                log.debug("Started DingTalk document export task, jobId={}, dentryUuid={}, docName={}",
-                        jobId, document.getDentryUuid(), document.getDocName());
-                progressService.refreshCounts(jobId);
-                var result = worker.exportDocument(operatorId, document, jobOutputRoot);
-                if (terminalUpdated.compareAndSet(false, true)) {
-                    result.setUpdatedAt(LocalDateTime.now());
-                    documentMapper.updateProgress(result);
-                    log.debug("Updated DingTalk document export result, jobId={}, dentryUuid={}, docName={}, status={}",
-                            jobId, result.getDentryUuid(), result.getDocName(), result.getStatus());
-                    progressService.refreshCounts(jobId);
-                }
-            }, executor)
-                    .orTimeout(documentTimeout.toMillis(), TimeUnit.MILLISECONDS)
-                    .exceptionally(exception -> {
-                        if (terminalUpdated.compareAndSet(false, true)) {
-                            markFailed(jobId, document, exception);
-                        }
-                        return null;
-                    });
-            futures.add(future);
+            futures.add(scheduleDocument(operatorId, jobId, jobOutputRoot, document));
         }
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
         log.info("Completed DingTalk document scheduling, jobId={}, scheduledDocuments={}",
                 jobId, pendingDocuments.size());
+    }
+
+    private CompletableFuture<Void> scheduleDocument(
+            String operatorId,
+            String jobId,
+            Path jobOutputRoot,
+            com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument document) {
+        AtomicBoolean terminalUpdated = new AtomicBoolean(false);
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        AtomicReference<Thread> workerThread = new AtomicReference<>();
+        CompletableFuture<Void> actualCompletion = new CompletableFuture<>();
+        CompletableFuture<Void> workerFinished = new CompletableFuture<>();
+
+        try {
+            executor.execute(() -> {
+                Throwable failure = null;
+                try {
+                    workerThread.set(Thread.currentThread());
+                    document.setStatus(DingtalkExportDocumentStatus.RUNNING);
+                    document.setStartedAt(LocalDateTime.now());
+                    document.setUpdatedAt(LocalDateTime.now());
+                    documentMapper.updateProgress(document);
+                    log.debug("Started DingTalk document export task, jobId={}, dentryUuid={}, docName={}",
+                            jobId, document.getDentryUuid(), document.getDocName());
+                    progressService.refreshCounts(jobId);
+                    var result = worker.exportDocument(operatorId, document, jobOutputRoot, cancelled);
+                    if (terminalUpdated.compareAndSet(false, true)) {
+                        result.setUpdatedAt(LocalDateTime.now());
+                        documentMapper.updateProgress(result);
+                        log.debug("Updated DingTalk document export result, jobId={}, dentryUuid={}, docName={}, status={}",
+                                jobId, result.getDentryUuid(), result.getDocName(), result.getStatus());
+                        progressService.refreshCounts(jobId);
+                    }
+                } catch (Throwable exception) {
+                    failure = exception;
+                } finally {
+                    if (failure == null) {
+                        actualCompletion.complete(null);
+                    } else {
+                        actualCompletion.completeExceptionally(failure);
+                    }
+                    workerFinished.complete(null);
+                }
+            });
+        } catch (RejectedExecutionException exception) {
+            if (terminalUpdated.compareAndSet(false, true)) {
+                markFailed(jobId, document, exception);
+            }
+            return CompletableFuture.completedFuture(null);
+        }
+
+        return actualCompletion
+                .orTimeout(documentTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                .handle((unused, exception) -> {
+                    boolean shouldMarkFailed = false;
+                    if (exception != null && terminalUpdated.compareAndSet(false, true)) {
+                        shouldMarkFailed = true;
+                        if (unwrap(exception) instanceof TimeoutException) {
+                            cancelled.set(true);
+                            Thread runningThread = workerThread.get();
+                            if (runningThread != null) {
+                                runningThread.interrupt();
+                            }
+                        }
+                    }
+                    return new CompletionDecision(exception, shouldMarkFailed);
+                })
+                .thenCompose(decision -> workerFinished.thenRun(() -> {
+                    if (decision.shouldMarkFailed()) {
+                        markFailed(jobId, document, decision.exception());
+                    }
+                }));
     }
 
     /**
@@ -157,5 +206,8 @@ public class DingtalkDocumentTaskScheduler {
             current = current.getCause();
         }
         return current;
+    }
+
+    private record CompletionDecision(Throwable exception, boolean shouldMarkFailed) {
     }
 }

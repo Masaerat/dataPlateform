@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 文档交付任务的创建、异步执行、打包和下载编排实现。
@@ -103,7 +104,13 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         job.setUpdatedAt(now);
         deliveryJobMapper.insert(job);
 
-        CompletableFuture.runAsync(() -> runDelivery(job), executor);
+        try {
+            CompletableFuture.runAsync(() -> runDelivery(job), executor);
+        } catch (RejectedExecutionException exception) {
+            String message = "文档交付服务当前繁忙，请稍后重试。";
+            fail(job, ErrorCode.DOCUMENT_DELIVERY_BUSY, message);
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_BUSY, message);
+        }
         return new DocumentDeliveryCreateResponse(
                 job.getDeliveryId(),
                 DocumentDeliveryStatus.PENDING,
