@@ -15,9 +15,11 @@ import com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper;
 import com.example.dataplatform.dingtalk.service.DingtalkMarkdownExportService;
 import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
 import com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan;
+import com.example.dataplatform.dingtalk.domain.internal.PublishedDocumentCache;
 import com.example.dataplatform.common.util.SafePathUtil;
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportCreateResponse;
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResponse;
+import com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +30,7 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -51,6 +54,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
     private final DingtalkDocumentTaskScheduler taskScheduler;
     private final DingtalkDocumentIncrementalPlanner incrementalPlanner;
     private final DingtalkDocumentSyncStateMapper syncStateMapper;
+    private final ImmutableDocumentCachePublisher cachePublisher;
     private final Executor executor;
     private final ObjectMapper objectMapper;
     private final DingtalkExportProperties properties;
@@ -66,6 +70,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
                                              DingtalkDocumentTaskScheduler taskScheduler,
                                              DingtalkDocumentIncrementalPlanner incrementalPlanner,
                                              DingtalkDocumentSyncStateMapper syncStateMapper,
+                                             ImmutableDocumentCachePublisher cachePublisher,
                                              @Qualifier("dingtalkJobExecutor") Executor executor,
                                              ObjectMapper objectMapper,
                                              DingtalkExportProperties properties) {
@@ -77,6 +82,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         this.taskScheduler = taskScheduler;
         this.incrementalPlanner = incrementalPlanner;
         this.syncStateMapper = syncStateMapper;
+        this.cachePublisher = cachePublisher;
         this.executor = executor;
         this.objectMapper = objectMapper;
         this.properties = properties;
@@ -169,7 +175,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             var collected = documentCollector.collect(job.getOperatorId(), folder, job.getIncludeSubfolders());
             log.info("Collected DingTalk documents for export job, jobId={}, documentCount={}, includeSubfolders={}",
                     jobId, collected.size(), job.getIncludeSubfolders());
-            List<DingtalkDocumentExportPlan> plan = incrementalPlanner.createPlan(job.getWorkspaceName(), collected);
+            Path cacheRoot = Path.of(job.getOutputDirectory()).resolve("cache");
+            List<DingtalkDocumentExportPlan> plan = incrementalPlanner.createPlan(
+                    job.getWorkspaceName(), cacheRoot, collected);
             long pendingCount = plan.stream()
                     .filter(documentPlan -> documentPlan.status() == DingtalkExportDocumentStatus.PENDING)
                     .count();
@@ -192,7 +200,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
 
             taskScheduler.process(job.getOperatorId(), jobId, Path.of(job.getOutputDirectory()));
             failStaleActiveDocuments(job);
-            updateSyncStateForSuccessfulDocuments(job);
+            publishSuccessfulDocumentsAndUpdateSyncState(job);
             finishJob(job);
         } catch (Exception exception) {
             job.setStatus(DingtalkExportJobStatus.FAILED);
@@ -241,29 +249,61 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
     /**
      * 把成功导出的文档写入同步状态表。
      */
-    private void updateSyncStateForSuccessfulDocuments(DingtalkExportJob job) {
+    private void publishSuccessfulDocumentsAndUpdateSyncState(DingtalkExportJob job) {
         LocalDateTime now = LocalDateTime.now();
         int upserted = 0;
         for (DingtalkExportDocument document : documentMapper.findByJobId(job.getJobId())) {
             if (document.getStatus() != DingtalkExportDocumentStatus.SUCCESS) {
                 continue;
             }
-            DingtalkDocumentSyncState state = new DingtalkDocumentSyncState();
-            state.setWorkspaceName(job.getWorkspaceName());
-            state.setDentryUuid(document.getDentryUuid());
-            state.setDocName(document.getDocName());
-            state.setSourcePathJson(document.getSourcePathJson());
-            state.setRemoteUpdatedAt(document.getRemoteUpdatedAt());
-            state.setRemoteVersion(document.getRemoteVersion());
-            state.setLocalPath(document.getLocalPath());
-            state.setLastSuccessJobId(job.getJobId());
-            state.setLastExportedAt(now);
-            state.setCreatedAt(now);
-            state.setUpdatedAt(now);
-            syncStateMapper.upsert(state);
-            upserted++;
+            try {
+                PublishedDocumentCache published = cachePublisher.publish(
+                        Path.of(document.getLocalPath()),
+                        Path.of(job.getOutputDirectory()).resolve("cache"),
+                        job.getWorkspaceName(),
+                        document.getDentryUuid(),
+                        document.getRemoteVersion(),
+                        document.getRemoteUpdatedAt());
+                document.setLocalPath(published.path().toString());
+                document.setUpdatedAt(now);
+                documentMapper.updateProgress(document);
+
+                DingtalkDocumentSyncState state = toSyncState(job, document, now);
+                upserted += syncStateMapper.updateIfNotOlder(state);
+            } catch (Exception exception) {
+                document.setStatus(DingtalkExportDocumentStatus.FAILED);
+                document.setErrorCode(exception instanceof BusinessException businessException
+                        ? businessException.getErrorCode().name()
+                        : ErrorCode.LOCAL_OUTPUT_WRITE_FAILED.name());
+                document.setErrorMessage(exception.getMessage() == null ? exception.toString() : exception.getMessage());
+                document.setFinishedAt(now);
+                document.setUpdatedAt(now);
+                documentMapper.updateProgress(document);
+                log.error("Failed to publish DingTalk document cache, jobId={}, dentryUuid={}, message={}",
+                        job.getJobId(), document.getDentryUuid(), document.getErrorMessage(), exception);
+            }
         }
         log.debug("Updated DingTalk document sync states, jobId={}, upsertedCount={}", job.getJobId(), upserted);
+    }
+
+    private DingtalkDocumentSyncState toSyncState(DingtalkExportJob job,
+                                                   DingtalkExportDocument document,
+                                                   LocalDateTime now) {
+        DingtalkDocumentSyncState state = new DingtalkDocumentSyncState();
+        state.setWorkspaceName(job.getWorkspaceName());
+        state.setDentryUuid(document.getDentryUuid());
+        state.setDocName(document.getDocName());
+        state.setSourcePathJson(document.getSourcePathJson());
+        state.setRemoteUpdatedAt(document.getRemoteUpdatedAt() == null
+                ? null
+                : document.getRemoteUpdatedAt().truncatedTo(ChronoUnit.SECONDS));
+        state.setRemoteVersion(document.getRemoteVersion());
+        state.setLocalPath(document.getLocalPath());
+        state.setLastSuccessJobId(job.getJobId());
+        state.setLastExportedAt(now);
+        state.setCreatedAt(now);
+        state.setUpdatedAt(now);
+        return state;
     }
 
     /**

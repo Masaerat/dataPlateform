@@ -2,6 +2,7 @@ package com.example.dataplatform.dingtalk.service.impl;
 
 import com.example.dataplatform.config.DingtalkExportProperties;
 import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
+import com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportJob;
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
@@ -16,7 +17,10 @@ import com.example.dataplatform.dingtalk.service.impl.WikiPathParser;
 import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
 import com.example.dataplatform.dingtalk.domain.internal.ParsedWikiPath;
 import com.example.dataplatform.dingtalk.domain.internal.ResolvedWikiFolder;
+import com.example.dataplatform.dingtalk.domain.internal.PublishedDocumentCache;
+import com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -57,8 +61,16 @@ class DingtalkMarkdownExportServiceImplTests {
     private DingtalkDocumentIncrementalPlanner incrementalPlanner;
     @Mock
     private DingtalkDocumentSyncStateMapper syncStateMapper;
+    @Mock
+    private ImmutableDocumentCachePublisher cachePublisher;
 
     private final Executor sameThreadExecutor = Runnable::run;
+
+    @BeforeEach
+    void stubPublishedCache() {
+        org.mockito.Mockito.lenient().when(cachePublisher.publish(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new PublishedDocumentCache(Path.of("E:/cache/workspace/doc/published"), "published"));
+    }
 
     @Test
     void createPersistsJobDiscoversDocumentsAndSchedulesExport() {
@@ -81,8 +93,8 @@ class DingtalkMarkdownExportServiceImplTests {
         when(pathResolver.resolve("configured-operator", parsed)).thenReturn(folder);
         when(documentCollector.collect("configured-operator", folder, true))
                 .thenReturn(List.of(new CollectedDingtalkDocument("doc-1", "Doc 1", List.of("folder", "Doc 1"))));
-        when(incrementalPlanner.createPlan(eq("workspace"), any())).thenAnswer(invocation -> {
-            List<CollectedDingtalkDocument> documents = invocation.getArgument(1);
+        when(incrementalPlanner.createPlan(eq("workspace"), any(), any())).thenAnswer(invocation -> {
+            List<CollectedDingtalkDocument> documents = invocation.getArgument(2);
             return documents.stream()
                     .map(document -> new com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan(
                             document, DingtalkExportDocumentStatus.PENDING))
@@ -91,11 +103,12 @@ class DingtalkMarkdownExportServiceImplTests {
         when(documentMapper.findByJobId(any())).thenAnswer(invocation -> {
             DingtalkExportDocument document = new DingtalkExportDocument();
             document.setStatus(DingtalkExportDocumentStatus.SUCCESS);
+            document.setLocalPath("E:/staging/doc-1");
             return List.of(document);
         });
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
-                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper,
+                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.create(request);
@@ -150,8 +163,8 @@ class DingtalkMarkdownExportServiceImplTests {
         when(jobMapper.findByJobId(any())).thenAnswer(invocation -> persistedJob.get());
         when(pathResolver.resolve("configured-operator", parsed)).thenReturn(folder);
         when(documentCollector.collect("configured-operator", folder, true)).thenReturn(collectedDocuments);
-        when(incrementalPlanner.createPlan(eq("workspace"), any())).thenAnswer(invocation -> {
-            List<CollectedDingtalkDocument> documents = invocation.getArgument(1);
+        when(incrementalPlanner.createPlan(eq("workspace"), any(), any())).thenAnswer(invocation -> {
+            List<CollectedDingtalkDocument> documents = invocation.getArgument(2);
             return documents.stream()
                     .map(document -> new com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan(
                             document, DingtalkExportDocumentStatus.PENDING))
@@ -160,7 +173,7 @@ class DingtalkMarkdownExportServiceImplTests {
         when(documentMapper.findByJobId(any())).thenReturn(List.of());
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
-                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper,
+                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.create(request);
@@ -198,7 +211,7 @@ class DingtalkMarkdownExportServiceImplTests {
         when(jobMapper.findByJobId(any())).thenAnswer(invocation -> persistedJob.get());
         when(pathResolver.resolve("configured-operator", parsed)).thenReturn(folder);
         when(documentCollector.collect("configured-operator", folder, true)).thenReturn(List.of(changed, unchanged));
-        when(incrementalPlanner.createPlan("workspace", List.of(changed, unchanged))).thenReturn(List.of(
+        when(incrementalPlanner.createPlan(eq("workspace"), any(), eq(List.of(changed, unchanged)))).thenReturn(List.of(
                 new com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan(changed, DingtalkExportDocumentStatus.PENDING),
                 new com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan(unchanged, DingtalkExportDocumentStatus.SKIPPED)
         ));
@@ -210,6 +223,7 @@ class DingtalkMarkdownExportServiceImplTests {
             success.setSourcePathJson("[\"folder\",\"Changed\"]");
             success.setStatus(DingtalkExportDocumentStatus.SUCCESS);
             success.setLocalPath("E:/exports/dingtalk/Changed");
+            success.setRemoteUpdatedAt(LocalDateTime.parse("2026-07-29T12:00:00.123"));
 
             DingtalkExportDocument skipped = new DingtalkExportDocument();
             skipped.setJobId(persistedJob.get().getJobId());
@@ -221,7 +235,7 @@ class DingtalkMarkdownExportServiceImplTests {
         });
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
-                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper,
+                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         service.create(request);
@@ -233,7 +247,10 @@ class DingtalkMarkdownExportServiceImplTests {
                         "doc-changed:" + DingtalkExportDocumentStatus.PENDING,
                         "doc-unchanged:" + DingtalkExportDocumentStatus.SKIPPED
                 );
-        verify(syncStateMapper, times(1)).upsert(any());
+        ArgumentCaptor<DingtalkDocumentSyncState> syncState = ArgumentCaptor.forClass(DingtalkDocumentSyncState.class);
+        verify(syncStateMapper, times(1)).updateIfNotOlder(syncState.capture());
+        assertThat(syncState.getValue().getRemoteUpdatedAt())
+                .isEqualTo(LocalDateTime.parse("2026-07-29T12:00:00"));
     }
 
     @Test
@@ -260,7 +277,7 @@ class DingtalkMarkdownExportServiceImplTests {
         when(jobMapper.findByJobId(any())).thenAnswer(invocation -> persistedJob.get());
         when(pathResolver.resolve("configured-operator", parsed)).thenReturn(folder);
         when(documentCollector.collect("configured-operator", folder, true)).thenReturn(List.of(successDoc, staleDoc));
-        when(incrementalPlanner.createPlan(eq("workspace"), any())).thenReturn(List.of(
+        when(incrementalPlanner.createPlan(eq("workspace"), any(), any())).thenReturn(List.of(
                 new com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan(successDoc, DingtalkExportDocumentStatus.PENDING),
                 new com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan(staleDoc, DingtalkExportDocumentStatus.PENDING)
         ));
@@ -277,12 +294,13 @@ class DingtalkMarkdownExportServiceImplTests {
         when(documentMapper.findByJobId(any())).thenAnswer(invocation -> {
             DingtalkExportDocument success = new DingtalkExportDocument();
             success.setStatus(DingtalkExportDocumentStatus.SUCCESS);
+            success.setLocalPath("E:/staging/doc-success");
             DingtalkExportDocument failed = staleDocument.get();
             return failed == null ? List.of(success) : List.of(success, failed);
         });
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
-                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper,
+                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         service.create(request);
@@ -312,7 +330,7 @@ class DingtalkMarkdownExportServiceImplTests {
         properties.setOperatorId("configured-operator");
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
-                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper,
+                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.get("exp_001");

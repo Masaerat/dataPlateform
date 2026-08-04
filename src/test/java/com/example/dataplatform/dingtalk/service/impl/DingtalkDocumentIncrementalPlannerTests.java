@@ -4,6 +4,8 @@ import com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
 import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
 import com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper;
+import com.example.dataplatform.dingtalk.service.cache.DocumentCacheValidator;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -41,8 +43,8 @@ class DingtalkDocumentIncrementalPlannerTests {
         when(syncStateMapper.findByWorkspaceAndDentryUuid("workspace", "doc-unchanged"))
                 .thenReturn(syncStateWithLocalReadme("doc-unchanged", LocalDateTime.parse("2026-07-29T12:00:00"), "v3"));
 
-        DingtalkDocumentIncrementalPlanner planner = new DingtalkDocumentIncrementalPlanner(syncStateMapper);
-        var plan = planner.createPlan("workspace", List.of(newDocument, updatedDocument, unchangedDocument));
+        DingtalkDocumentIncrementalPlanner planner = planner();
+        var plan = planner.createPlan("workspace", tempDir, List.of(newDocument, updatedDocument, unchangedDocument));
 
         assertThat(plan).extracting(item -> item.document().dentryUuid() + ":" + item.status())
                 .containsExactly(
@@ -60,12 +62,12 @@ class DingtalkDocumentIncrementalPlannerTests {
         state.setLocalPath(tempDir.resolve("missing-document").toString());
         when(syncStateMapper.findByWorkspaceAndDentryUuid("workspace", "doc-1")).thenReturn(state);
 
-        DingtalkDocumentIncrementalPlanner planner = new DingtalkDocumentIncrementalPlanner(syncStateMapper);
-        var plan = planner.createPlan("workspace", List.of(document));
+        DingtalkDocumentIncrementalPlanner planner = planner();
+        var plan = planner.createPlan("workspace", tempDir, List.of(document));
 
         assertThat(plan).singleElement().satisfies(item -> {
             assertThat(item.status()).isEqualTo(DingtalkExportDocumentStatus.PENDING);
-            assertThat(item.localPath()).isEqualTo(state.getLocalPath());
+            assertThat(item.localPath()).isNull();
         });
     }
 
@@ -76,13 +78,51 @@ class DingtalkDocumentIncrementalPlannerTests {
         DingtalkDocumentSyncState state = syncStateWithLocalReadme("doc-1", LocalDateTime.parse("2026-07-29T12:00:00"), "v1");
         when(syncStateMapper.findByWorkspaceAndDentryUuid("workspace", "doc-1")).thenReturn(state);
 
-        DingtalkDocumentIncrementalPlanner planner = new DingtalkDocumentIncrementalPlanner(syncStateMapper);
-        var plan = planner.createPlan("workspace", List.of(document));
+        DingtalkDocumentIncrementalPlanner planner = planner();
+        var plan = planner.createPlan("workspace", tempDir, List.of(document));
 
         assertThat(plan).singleElement().satisfies(item -> {
             assertThat(item.status()).isEqualTo(DingtalkExportDocumentStatus.SKIPPED);
             assertThat(item.localPath()).isEqualTo(state.getLocalPath());
         });
+    }
+
+    @Test
+    void treatsSubSecondDifferenceAsUnchangedForSecondPrecisionDatabase() {
+        CollectedDingtalkDocument document = new CollectedDingtalkDocument(
+                "doc-1", "Document A", List.of("folder", "Document A"),
+                LocalDateTime.parse("2026-07-29T12:00:00.123"), "v1");
+        DingtalkDocumentSyncState state = syncStateWithLocalReadme(
+                "doc-1", LocalDateTime.parse("2026-07-29T12:00:00"), "v1");
+        when(syncStateMapper.findByWorkspaceAndDentryUuid("workspace", "doc-1")).thenReturn(state);
+
+        DingtalkDocumentIncrementalPlanner planner = planner();
+
+        assertThat(planner.createPlan("workspace", tempDir, List.of(document)))
+                .singleElement()
+                .extracting(item -> item.status())
+                .isEqualTo(DingtalkExportDocumentStatus.SKIPPED);
+    }
+
+    @Test
+    void marksDocumentAsPendingWhenPublishedManifestIsInvalid() throws Exception {
+        CollectedDingtalkDocument document = new CollectedDingtalkDocument(
+                "doc-1", "Document A", List.of("folder", "Document A"),
+                LocalDateTime.parse("2026-07-29T12:00:00"), "v1");
+        DingtalkDocumentSyncState state = syncStateWithLocalReadme(
+                "doc-1", LocalDateTime.parse("2026-07-29T12:00:00"), "v1");
+        Files.writeString(Path.of(state.getLocalPath()).resolve("manifest.json"), "not-json");
+        when(syncStateMapper.findByWorkspaceAndDentryUuid("workspace", "doc-1")).thenReturn(state);
+
+        assertThat(planner().createPlan("workspace", tempDir, List.of(document)))
+                .singleElement()
+                .extracting(item -> item.status())
+                .isEqualTo(DingtalkExportDocumentStatus.PENDING);
+    }
+
+    private DingtalkDocumentIncrementalPlanner planner() {
+        return new DingtalkDocumentIncrementalPlanner(
+                syncStateMapper, new DocumentCacheValidator(new ObjectMapper()));
     }
 
     private DingtalkDocumentSyncState syncState(String dentryUuid, LocalDateTime remoteUpdatedAt, String remoteVersion) {
@@ -100,6 +140,8 @@ class DingtalkDocumentIncrementalPlannerTests {
             Path documentDirectory = tempDir.resolve(dentryUuid);
             Files.createDirectories(documentDirectory);
             Files.writeString(documentDirectory.resolve("README.md"), "# Existing\n");
+            Files.writeString(documentDirectory.resolve("manifest.json"),
+                    "{\"dentryUuid\":\"" + dentryUuid + "\"}");
             state.setLocalPath(documentDirectory.toString());
             return state;
         } catch (Exception exception) {

@@ -140,6 +140,8 @@ public class DingtalkDocumentExportWorker {
                         : ErrorCode.DINGTALK_EXPORT_FAILED.name());
                 document.setErrorMessage(exception.getMessage() == null ? exception.toString() : exception.getMessage());
                 document.setFinishedAt(LocalDateTime.now());
+                deleteStagingDirectory(document, jobOutputRoot);
+                document.setLocalPath(null);
                 log.error("Failed DingTalk document export after retries, jobId={}, dentryUuid={}, docName={}, retryCount={}, errorCode={}, message={}",
                         document.getJobId(), document.getDentryUuid(), document.getDocName(), document.getRetryCount(),
                         document.getErrorCode(), document.getErrorMessage(), exception);
@@ -153,8 +155,8 @@ public class DingtalkDocumentExportWorker {
      * 执行一次单篇文档导出尝试。
      */
     private DingtalkExportDocument exportDocumentAttempt(String operatorId, DingtalkExportDocument document, Path jobOutputRoot) throws Exception {
-        Path documentDirectory = resolveDocumentDirectory(document, jobOutputRoot);
-        writer.prepareDocumentDirectory(documentDirectory);
+        Path documentDirectory = writer.prepareStagingDirectory(
+                jobOutputRoot, document.getJobId(), document.getDentryUuid());
         var conversion = exportDocumentContent(
                 operatorId,
                 document.getDentryUuid(),
@@ -231,13 +233,16 @@ public class DingtalkDocumentExportWorker {
      * 计算单篇文档的本地输出目录。
      */
     private Path resolveDocumentDirectory(DingtalkExportDocument document, Path jobOutputRoot) {
-        if (document.getLocalPath() != null && !document.getLocalPath().isBlank()) {
-            return Path.of(document.getLocalPath());
+        return writer.resolveStagingDirectory(jobOutputRoot, document.getJobId(), document.getDentryUuid());
+    }
+
+    private void deleteStagingDirectory(DingtalkExportDocument document, Path jobOutputRoot) {
+        try {
+            writer.deleteDocumentDirectory(resolveDocumentDirectory(document, jobOutputRoot));
+        } catch (BusinessException cleanupException) {
+            log.warn("Failed to clean DingTalk document staging directory, jobId={}, dentryUuid={}, message={}",
+                    document.getJobId(), document.getDentryUuid(), cleanupException.getMessage());
         }
-        return writer.resolveDocumentDirectory(
-                jobOutputRoot,
-                parseSourcePath(document.getSourcePathJson(), document.getDocName())
-        );
     }
 
     /**

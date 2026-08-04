@@ -61,7 +61,7 @@ class DingtalkDocumentExportWorkerTests {
     }
 
     @Test
-    void reusesExistingLocalPathAndOverwritesGeneratedFiles() throws Exception {
+    void writesRefreshToJobStagingWithoutChangingPublishedCache() throws Exception {
         Path existingDirectory = tempDir.resolve("previous-export").resolve("Document A");
         Files.createDirectories(existingDirectory.resolve("assets"));
         Files.writeString(existingDirectory.resolve("README.md"), "# Old Markdown\n");
@@ -84,12 +84,37 @@ class DingtalkDocumentExportWorkerTests {
         DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir.resolve("new-job"));
 
         Path documentDirectory = Path.of(result.getLocalPath());
-        assertThat(documentDirectory).isEqualTo(existingDirectory);
+        assertThat(documentDirectory).isEqualTo(
+                tempDir.resolve("new-job/.staging/exp_001/doc-1"));
         assertThat(Files.readString(documentDirectory.resolve("README.md"))).contains("# Direct Markdown");
-        assertThat(Files.exists(documentDirectory.resolve("assets").resolve("old-image.png"))).isFalse();
         assertThat(Files.readAllBytes(documentDirectory.resolve("assets").resolve("image-01.png")))
                 .containsExactly(1, 2, 3);
-        assertThat(Files.readString(documentDirectory.resolve("manual-note.txt"))).isEqualTo("keep");
+        assertThat(Files.readString(existingDirectory.resolve("README.md"))).isEqualTo("# Old Markdown\n");
+        assertThat(Files.readString(existingDirectory.resolve("manual-note.txt"))).isEqualTo("keep");
+    }
+
+    @Test
+    void keepsPublishedCacheWhenRefreshFails() throws Exception {
+        Path oldCache = tempDir.resolve("cache/workspace/doc-1/old-version");
+        Files.createDirectories(oldCache);
+        Files.writeString(oldCache.resolve("README.md"), "旧版本");
+
+        DingtalkExportDocument document = newDocument();
+        document.setLocalPath(oldCache.toString());
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                new UnsupportedMarkdownClient(),
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50)
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        assertThat(oldCache.resolve("README.md")).hasContent("旧版本");
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.FAILED);
+        assertThat(tempDir.resolve(".staging/exp_001/doc-1")).doesNotExist();
     }
 
     @Test

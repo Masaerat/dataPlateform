@@ -52,4 +52,29 @@
         WHERE workspace_name = #{workspaceName}
           AND dentry_uuid = #{dentryUuid}
     </update>
+
+    <update id="updateExistingIfNotOlder" parameterType="com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState">
+        UPDATE dingtalk_document_sync_state
+        SET doc_name = #{docName},
+            source_path_json = #{sourcePathJson},
+            remote_updated_at = #{remoteUpdatedAt},
+            remote_version = #{remoteVersion},
+            content_hash = #{contentHash},
+            local_path = #{localPath},
+            last_success_job_id = #{lastSuccessJobId},
+            last_exported_at = #{lastExportedAt},
+            updated_at = #{updatedAt}
+        WHERE workspace_name = #{workspaceName}
+          AND dentry_uuid = #{dentryUuid}
+          AND (
+              remote_updated_at &lt; #{remoteUpdatedAt}
+              OR (remote_updated_at IS NULL AND #{remoteUpdatedAt} IS NOT NULL)
+              OR (
+                  (remote_updated_at = #{remoteUpdatedAt}
+                      OR (remote_updated_at IS NULL AND #{remoteUpdatedAt} IS NULL))
+                  AND (remote_version = #{remoteVersion}
+                      OR (remote_version IS NULL AND #{remoteVersion} IS NULL))
+              )
+          )
+    </update>
 </mapper>

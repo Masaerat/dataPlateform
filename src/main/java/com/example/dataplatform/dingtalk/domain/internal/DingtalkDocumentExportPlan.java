@@ -8,6 +8,12 @@ import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStat
 public record DingtalkDocumentExportPlan(CollectedDingtalkDocument document,
                                          DingtalkExportDocumentStatus status,
                                          String localPath) {
+    public DingtalkDocumentExportPlan {
+        if (status != DingtalkExportDocumentStatus.SKIPPED) {
+            localPath = null;
+        }
+    }
+
     /**
      * 创建 DingtalkDocumentExportPlan 实例并注入所需依赖。
      */

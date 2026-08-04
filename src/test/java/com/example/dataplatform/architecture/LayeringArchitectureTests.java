@@ -35,13 +35,16 @@ class LayeringArchitectureTests {
     }
 
     @Test
-    void serviceRootContainsOnlyApplicationContractsAndImplDirectory() throws Exception {
+    void serviceRootContainsOnlyApplicationContractsAndApprovedImplementationDirectories() throws Exception {
         Path serviceRoot = Path.of("src/main/java/com/example/dataplatform/dingtalk/service");
+        List<String> implementationDirectories = List.of("impl", "cache");
 
         List<String> unexpectedEntries = Files.list(serviceRoot)
                 .filter(path -> {
                     String name = path.getFileName().toString();
-                    return Files.isDirectory(path) ? !"impl".equals(name) : !name.endsWith("Service.java");
+                    return Files.isDirectory(path)
+                            ? !implementationDirectories.contains(name)
+                            : !name.endsWith("Service.java");
                 })
                 .map(path -> serviceRoot.relativize(path).toString())
                 .toList();

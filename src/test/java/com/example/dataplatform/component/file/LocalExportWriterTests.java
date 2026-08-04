@@ -1,6 +1,7 @@
 package com.example.dataplatform.component.file;
 
 import com.example.dataplatform.dingtalk.domain.internal.MarkdownConversionResult;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -9,6 +10,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LocalExportWriterTests {
     @TempDir
@@ -50,5 +52,26 @@ class LocalExportWriterTests {
         assertThat(Files.exists(documentDirectory.resolve("attachments"))).isFalse();
         assertThat(Files.exists(documentDirectory.resolve("references"))).isFalse();
         assertThat(Files.readString(documentDirectory.resolve("manual-note.txt"))).isEqualTo("keep");
+    }
+
+    @Test
+    void rejectsSymbolicLinkBeforePreparingManagedStagingDirectory() throws Exception {
+        LocalExportWriter writer = new LocalExportWriter();
+        Path outputRoot = tempDir.resolve("output");
+        Path external = tempDir.resolve("published-cache");
+        Files.createDirectories(outputRoot.resolve(".staging/exp-1"));
+        Files.createDirectories(external);
+        Files.writeString(external.resolve("README.md"), "published");
+        Path stagingLink = outputRoot.resolve(".staging/exp-1/doc-1");
+        try {
+            Files.createSymbolicLink(stagingLink, external);
+        } catch (UnsupportedOperationException | java.io.IOException exception) {
+            Assumptions.abort("当前文件系统不支持创建符号链接");
+        }
+
+        assertThatThrownBy(() -> writer.prepareStagingDirectory(outputRoot, "exp-1", "doc-1"))
+                .isInstanceOf(com.example.dataplatform.common.exception.BusinessException.class)
+                .hasMessageContaining("staging");
+        assertThat(external.resolve("README.md")).hasContent("published");
     }
 }

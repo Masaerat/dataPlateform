@@ -7,6 +7,7 @@ import com.example.dataplatform.common.util.SafePathUtil;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
@@ -30,6 +31,44 @@ public class LocalExportWriter {
     }
 
     /**
+     * 计算任务隔离的单篇文档临时输出目录。
+     */
+    public Path resolveStagingDirectory(Path outputRoot, String jobId, String dentryUuid) {
+        Path normalizedRoot = outputRoot.toAbsolutePath().normalize();
+        Path stagingDirectory = normalizedRoot.resolve(".staging")
+                .resolve(SafePathUtil.sanitizeName(jobId))
+                .resolve(SafePathUtil.sanitizeName(dentryUuid))
+                .normalize();
+        if (!stagingDirectory.startsWith(normalizedRoot)) {
+            throw new BusinessException(ErrorCode.LOCAL_OUTPUT_PATH_INVALID, "Staging directory is outside output root");
+        }
+        return stagingDirectory;
+    }
+
+    /**
+     * 创建并清理受管 staging 目录，写入前拒绝任意中间层符号链接。
+     */
+    public Path prepareStagingDirectory(Path outputRoot, String jobId, String dentryUuid) {
+        Path normalizedRoot = outputRoot.toAbsolutePath().normalize();
+        Path stagingDirectory = resolveStagingDirectory(normalizedRoot, jobId, dentryUuid);
+        try {
+            Files.createDirectories(normalizedRoot);
+            Path current = normalizedRoot;
+            for (Path segment : normalizedRoot.relativize(stagingDirectory)) {
+                current = current.resolve(segment);
+                createDirectoryWithoutFollowingLinks(current);
+            }
+            prepareDocumentDirectory(stagingDirectory);
+            return stagingDirectory;
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.LOCAL_OUTPUT_PATH_INVALID,
+                    "Failed to prepare managed staging directory: " + exception.getMessage());
+        }
+    }
+
+    /**
      * 准备单篇文档的本地输出目录。
      */
     public void prepareDocumentDirectory(Path documentDirectory) {
@@ -43,6 +82,18 @@ public class LocalExportWriter {
         } catch (Exception exception) {
             throw new BusinessException(ErrorCode.LOCAL_OUTPUT_WRITE_FAILED,
                     "Failed to prepare local export directory: " + exception.getMessage());
+        }
+    }
+
+    /**
+     * 删除失败任务留下的临时文档目录。
+     */
+    public void deleteDocumentDirectory(Path documentDirectory) {
+        try {
+            deleteIfExists(documentDirectory);
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.LOCAL_OUTPUT_WRITE_FAILED,
+                    "Failed to delete local export directory: " + exception.getMessage());
         }
     }
     
@@ -90,6 +141,21 @@ public class LocalExportWriter {
             return;
         }
         Files.deleteIfExists(path);
+    }
+
+    private void createDirectoryWithoutFollowingLinks(Path directory) throws Exception {
+        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.createDirectory(directory);
+            } catch (java.nio.file.FileAlreadyExistsException ignored) {
+                // 由下面的无跟随校验处理并发创建或链接替换。
+            }
+        }
+        if (Files.isSymbolicLink(directory)
+                || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            throw new BusinessException(ErrorCode.LOCAL_OUTPUT_PATH_INVALID,
+                    "Managed staging path contains a symbolic link or non-directory entry");
+        }
     }
 
     /**

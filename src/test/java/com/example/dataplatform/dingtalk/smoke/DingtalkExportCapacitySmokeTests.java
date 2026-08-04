@@ -89,7 +89,8 @@ class DingtalkExportCapacitySmokeTests {
         try {
             DingtalkExportProgressService progressService = new DingtalkExportProgressService(jobMapper, documentMapper);
             DingtalkDocumentIncrementalPlanner incrementalPlanner = new DingtalkDocumentIncrementalPlanner(
-                    mock(com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper.class)
+                    mock(com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper.class),
+                    new com.example.dataplatform.dingtalk.service.cache.DocumentCacheValidator(new ObjectMapper())
             );
             DingtalkDocumentTaskScheduler scheduler = new DingtalkDocumentTaskScheduler(
                     documentMapper,
@@ -109,6 +110,8 @@ class DingtalkExportCapacitySmokeTests {
                     scheduler,
                     incrementalPlanner,
                     mock(com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper.class),
+                    new com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher(
+                            new com.example.dataplatform.dingtalk.service.cache.DocumentCacheValidator(new ObjectMapper())),
                     Runnable::run,
                     new ObjectMapper(),
                     properties

@@ -241,7 +241,7 @@ git commit -m "fix: secure document delivery zip entries"
 - Consumes: 任务输出根目录、`jobId`、`dentryUuid`、远端版本、远端更新时间和已完成临时目录。
 - Produces: `PublishedDocumentCache publish(...)`；`int updateIfNotOlder(DingtalkDocumentSyncState state)`。
 
-- [ ] **Step 1: 编写导出失败保留旧缓存测试**
+- [x] **Step 1: 编写导出失败保留旧缓存测试**
 
 创建包含旧 `README.md` 的缓存目录，让钉钉导出抛出异常，然后断言：
 
@@ -250,11 +250,11 @@ assertThat(oldCache.resolve("README.md")).hasContent("旧版本");
 assertThat(document.getStatus()).isEqualTo(DingtalkExportDocumentStatus.FAILED);
 ```
 
-- [ ] **Step 2: 编写并发发布和旧版本回退测试**
+- [x] **Step 2: 编写并发发布和旧版本回退测试**
 
 并发发布同一 `dentryUuid` 的两个版本，断言两个任务使用不同 staging 路径；先发布新版本、后提交旧版本同步状态，断言数据库仍指向新版本。
 
-- [ ] **Step 3: 运行测试并确认失败**
+- [x] **Step 3: 运行测试并确认失败**
 
 Run:
 
@@ -264,7 +264,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=ImmutableDocumentCachePublisherTe
 
 Expected: 旧缓存被删除、发布目录冲突或旧状态覆盖新状态而失败。
 
-- [ ] **Step 4: 分离 `SKIPPED` 路径和 `PENDING` 输出路径**
+- [x] **Step 4: 分离 `SKIPPED` 路径和 `PENDING` 输出路径**
 
 `DingtalkDocumentExportPlan` 只有 `SKIPPED` 才携带已发布 `localPath`。`PENDING` 不再把旧 `localPath` 传入 worker。worker 统一写入：
 
@@ -272,7 +272,7 @@ Expected: 旧缓存被删除、发布目录冲突或旧状态覆盖新状态而�
 {outputRoot}/.staging/{jobId}/{dentryUuid}
 ```
 
-- [ ] **Step 5: 实现缓存发布器**
+- [x] **Step 5: 实现缓存发布器**
 
 定义：
 
@@ -292,7 +292,7 @@ public PublishedDocumentCache publish(
 
 发布目录必须位于 `cacheRoot` 内，并验证 manifest 的 `dentryUuid`。
 
-- [ ] **Step 6: 实现条件同步状态更新**
+- [x] **Step 6: 实现条件同步状态更新**
 
 新增 mapper 方法：
 
@@ -302,7 +302,7 @@ int updateIfNotOlder(DingtalkDocumentSyncState state);
 
 MySQL/H2 兼容 SQL 使用明确条件：当前更新时间早于传入值，或者更新时间相同且版本一致。不存在记录时插入；并发插入遇到唯一约束后重新执行条件更新。
 
-- [ ] **Step 7: 运行导出模块测试**
+- [x] **Step 7: 运行导出模块测试**
 
 Run:
 
@@ -312,7 +312,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest='com.example.dataplatform.dingtal
 
 Expected: 全部通过，容量 Smoke Test 按原配置跳过。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```powershell
 git add src/main/java/com/example/dataplatform/component/file src/main/java/com/example/dataplatform/dingtalk src/main/resources/mapper/DingtalkDocumentSyncStateMapper.xml src/test/java/com/example/dataplatform/dingtalk
