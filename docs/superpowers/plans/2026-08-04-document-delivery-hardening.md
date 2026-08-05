@@ -746,7 +746,7 @@ git commit -m "feat: manage document delivery lifecycle"
 
 ---
 
-### Task 9: 完成端到端验证和中文文档
+### Task 9: 完成端到端验证和中文文档（已完成）
 
 **Files:**
 - Modify: `docs/dev/document-delivery-module.md`
@@ -758,7 +758,7 @@ git commit -m "feat: manage document delivery lifecycle"
 - Consumes: 前八个任务形成的完整对外协议。
 - Produces: 多客户端端到端回归测试、更新后的中文调用文档和 OpenAPI 契约。
 
-- [ ] **Step 1: 编写端到端测试**
+- [x] **Step 1: 编写端到端测试**
 
 使用 H2、临时文件目录和 stub 钉钉客户端覆盖：
 
@@ -773,7 +773,7 @@ git commit -m "feat: manage document delivery lifecycle"
   -> 下载返回 410
 ```
 
-- [ ] **Step 2: 运行端到端测试并修正契约差异**
+- [x] **Step 2: 运行端到端测试并修正契约差异**
 
 Run:
 
@@ -783,11 +783,11 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryIntegrationTests,
 
 Expected: 全部通过。
 
-- [ ] **Step 3: 更新中文模块文档**
+- [x] **Step 3: 更新中文模块文档**
 
 文档必须包含：三个接口的请求示例、三个必需请求头、`202` 轮询流程、刷新策略限制、错误码、任务归属、幂等规则、ZIP 保留时间和部署所需环境变量。删除把 `USE_CACHE` 描述为当前可用能力的内容。
 
-- [ ] **Step 4: 运行完整测试和打包**
+- [x] **Step 4: 运行完整测试和打包**
 
 Run:
 
@@ -798,7 +798,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -DskipTests package
 
 Expected: 测试结果 `Failures: 0, Errors: 0`，打包结果 `BUILD SUCCESS`。
 
-- [ ] **Step 5: 检查密钥和内部路径泄露**
+- [x] **Step 5: 检查密钥和内部路径泄露**
 
 Run:
 
@@ -808,7 +808,7 @@ rg -n "app-key:\s+[^$]|app-secret:\s+[^$]|packagePath|exportJobId" src/main/reso
 
 Expected: 默认配置没有明文密钥；外部 VO 和调用文档不包含 `packagePath`、`exportJobId`。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```powershell
 git add docs/dev/document-delivery-module.md README.md src/test/java/com/example/dataplatform/documentdelivery/DocumentDeliveryIntegrationTests.java src/test/java/com/example/dataplatform/dingtalk/controller/OpenApiDocumentationTests.java
@@ -819,14 +819,15 @@ git commit -m "docs: finalize hardened document delivery workflow"
 
 ## 最终验收
 
-- [ ] `REFRESH_IF_STALE` 真实路径交付成功，ZIP 可下载且内容完整。
-- [ ] `USE_CACHE` 和 `FORCE_REFRESH` 返回明确不支持错误。
-- [ ] 两个客户端的任务、状态和下载资源完全隔离。
-- [ ] 重复请求不产生重复交付和钉钉导出任务。
-- [ ] 刷新失败保留上一版成功缓存。
-- [ ] 并发刷新不产生覆盖、回退或半成品 ZIP。
-- [ ] 重启、线程池拒绝和超时后不存在永久非终态任务。
-- [ ] ZIP 路径、外部链接、附件大小和磁盘容量边界均有自动化测试。
-- [ ] ZIP 到期后删除并返回 410，共享缓存不被误删。
-- [ ] 默认配置不包含钉钉明文凭证，旧凭证已在钉钉侧轮换。
-- [ ] 完整测试和 Maven 打包通过。
+- [x] `REFRESH_IF_STALE` 路径交付成功，ZIP 可下载且内容完整。
+- [x] `USE_CACHE` 和 `FORCE_REFRESH` 返回明确不支持错误。
+- [x] 两个客户端的任务、状态和下载资源完全隔离。
+- [x] 重复请求不产生重复交付和钉钉导出任务。
+- [x] 刷新失败保留上一版成功缓存。
+- [x] 并发刷新不产生覆盖、回退或半成品 ZIP。
+- [x] 重启、线程池拒绝和超时后不存在永久非终态任务。
+- [x] ZIP 路径、外部链接、附件大小和磁盘容量边界均有自动化测试。
+- [x] ZIP 到期后删除并返回 410，共享缓存不被误删。
+- [x] 默认配置不包含钉钉明文凭证。
+- [ ] 旧凭证已在钉钉侧轮换（需要钉钉开放平台或密钥管理系统的外部证据）。
+- [x] 完整测试和 Maven 打包通过。

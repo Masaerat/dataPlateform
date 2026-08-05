@@ -1,10 +1,8 @@
-# Data Platform
+# 数据中台
 
-数据中台项目框架。
+数据中台后端项目，提供 Spring MVC、MyBatis 和钉钉文档交付能力。
 
-当前阶段只搭建前后端分离和 SpringMVC 三层开发框架，不预置具体业务模块。
-
-## Project Structure
+## 项目结构
 
 ```text
 dataPlatform/
@@ -38,9 +36,7 @@ com.example.dataplatform
   config/            框架配置
 ```
 
-当前后端只保留框架基础类，业务模块后续按模块新增。
-
-## Local Development
+## 本地开发
 
 本地开发不依赖 Docker。先安装并启动本机 MySQL 8，然后执行：
 
@@ -54,18 +50,18 @@ mvn spring-boot:run
 ```text
 DB_URL=jdbc:mysql://localhost:3306/data_platform
 DB_USERNAME=root
-DB_PASSWORD=root
+DB_PASSWORD=123456
 ```
 
 如需修改，使用环境变量覆盖即可。
 
-## Test
+## 测试
 
 ```powershell
 mvn test
 ```
 
-## API Docs
+## 接口文档
 
 启动后访问 Knife4j：
 
@@ -79,7 +75,13 @@ OpenAPI JSON：
 http://localhost:8080/v3/api-docs
 ```
 
-## Documents
+## 文档
 
 - 项目框架大纲：`docs/project-outline.md`
 - 文档交付模块说明：`docs/dev/document-delivery-module.md`
+
+## 文档交付
+
+外部系统通过 `/api/document-deliveries` 创建异步钉钉 Wiki 文档交付任务。创建请求需要 `X-Client-Id`、`X-Api-Key` 和 `Idempotency-Key`，服务返回 `202 Accepted`；调用方轮询任务，成功后下载 ZIP。当前仅支持 `REFRESH_IF_STALE`，`USE_CACHE` 和 `FORCE_REFRESH` 会被明确拒绝。
+
+部署时必须通过环境变量提供 `DINGTALK_APP_KEY`、`DINGTALK_APP_SECRET`、`DINGTALK_OPERATOR_ID` 和 `DOCUMENT_DELIVERY_OUTPUT_DIRECTORY`，不得在配置文件中填写真实钉钉凭证。完整调用规则、错误码、保留期和全部环境变量见 `docs/dev/document-delivery-module.md`。

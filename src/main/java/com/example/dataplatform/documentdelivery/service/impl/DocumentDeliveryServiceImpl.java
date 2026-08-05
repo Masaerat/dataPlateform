@@ -191,7 +191,8 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
     @Override
     public DocumentDeliveryDownload download(String deliveryId) {
         DocumentDeliveryJob job = requireJob(deliveryId);
-        if (job.getExpiresAt() != null && !job.getExpiresAt().isAfter(LocalDateTime.now())) {
+        if (job.getStatus() == DocumentDeliveryStatus.EXPIRED
+                || (job.getExpiresAt() != null && !job.getExpiresAt().isAfter(LocalDateTime.now()))) {
             throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_EXPIRED, "文档交付包已过期。");
         }
         if (job.getStatus() != DocumentDeliveryStatus.SUCCESS) {

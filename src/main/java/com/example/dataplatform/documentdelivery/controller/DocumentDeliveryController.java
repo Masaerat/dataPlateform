@@ -5,6 +5,12 @@ import com.example.dataplatform.documentdelivery.domain.internal.DocumentDeliver
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobResponse;
 import com.example.dataplatform.documentdelivery.service.DocumentDeliveryService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -40,6 +46,14 @@ public class DocumentDeliveryController {
      * 创建任务并触发异步处理流程。
      */
     @PostMapping
+    @Operation(parameters = {
+            @Parameter(name = "X-Client-Id", in = ParameterIn.HEADER, required = true,
+                    description = "调用方客户端标识"),
+            @Parameter(name = "X-Api-Key", in = ParameterIn.HEADER, required = true,
+                    description = "调用方 API 密钥")
+    })
+    @ApiResponse(responseCode = "202", description = "文档交付任务已受理",
+            content = @Content(schema = @Schema(implementation = DocumentDeliveryCreateResponse.class)))
     public ResponseEntity<DocumentDeliveryCreateResponse> create(
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody DocumentDeliveryCreateRequest request) {
@@ -53,6 +67,12 @@ public class DocumentDeliveryController {
      * 查询任务状态或调用 GET API。
      */
     @GetMapping("/{deliveryId}")
+    @Operation(parameters = {
+            @Parameter(name = "X-Client-Id", in = ParameterIn.HEADER, required = true,
+                    description = "调用方客户端标识"),
+            @Parameter(name = "X-Api-Key", in = ParameterIn.HEADER, required = true,
+                    description = "调用方 API 密钥")
+    })
     public DocumentDeliveryJobResponse get(@PathVariable String deliveryId) {
         return deliveryService.get(deliveryId);
     }
@@ -61,6 +81,12 @@ public class DocumentDeliveryController {
      * 返回已生成的文档交付 ZIP 下载响应。
      */
     @GetMapping("/{deliveryId}/download")
+    @Operation(parameters = {
+            @Parameter(name = "X-Client-Id", in = ParameterIn.HEADER, required = true,
+                    description = "调用方客户端标识"),
+            @Parameter(name = "X-Api-Key", in = ParameterIn.HEADER, required = true,
+                    description = "调用方 API 密钥")
+    })
     public ResponseEntity<Resource> download(@PathVariable String deliveryId) {
         DocumentDeliveryDownload download = deliveryService.download(deliveryId);
         Resource resource = new FileSystemResource(download.path());

@@ -1,13 +1,18 @@
 package com.example.dataplatform.dingtalk.controller;
 
+import com.jayway.jsonpath.DocumentContext;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
@@ -25,18 +30,39 @@ class OpenApiDocumentationTests {
     private MockMvc mockMvc;
 
     @Test
-    void apiDocsEndpointReturnsOpenApiJson() throws Exception {
-        mockMvc.perform(get("/v3/api-docs"))
-                .andDo(result -> {
-                    if (result.getResolvedException() != null) {
-                        throw result.getResolvedException();
+    void apiDocsEndpointDocumentsDocumentDeliveryAuthenticationAndAcceptedWorkflow() throws Exception {
+        var result = mockMvc.perform(get("/v3/api-docs"))
+                .andDo(mockMvcResult -> {
+                    if (mockMvcResult.getResolvedException() != null) {
+                        throw mockMvcResult.getResolvedException();
                     }
                 })
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.openapi").exists())
-                .andExpect(jsonPath("$.info.title").value("Data Platform API"))
-                .andExpect(jsonPath("$.paths['/api/document-deliveries']").exists())
-                .andExpect(jsonPath("$.paths['/api/document-deliveries/{deliveryId}']").exists())
-                .andExpect(jsonPath("$.paths['/api/document-deliveries/{deliveryId}/download']").exists());
+                .andReturn();
+        DocumentContext api = JsonPath.parse(result.getResponse().getContentAsString());
+
+        assertThat(api.read("$.openapi", String.class)).isNotBlank();
+        assertThat(api.read("$.info.title", String.class)).isEqualTo("Data Platform API");
+        assertHeaderParameters(api, "/api/document-deliveries", "post",
+                "X-Client-Id", "X-Api-Key", "Idempotency-Key");
+        assertHeaderParameters(api, "/api/document-deliveries/{deliveryId}", "get",
+                "X-Client-Id", "X-Api-Key");
+        assertHeaderParameters(api, "/api/document-deliveries/{deliveryId}/download", "get",
+                "X-Client-Id", "X-Api-Key");
+
+        Map<String, Object> responses = api.read("$.paths['/api/document-deliveries'].post.responses");
+        assertThat(responses).containsKey("202");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void assertHeaderParameters(DocumentContext api, String path, String method, String... expectedNames) {
+        List<Map<String, Object>> parameters = api.read("$.paths['" + path + "']." + method + ".parameters");
+        for (String expectedName : expectedNames) {
+            assertThat(parameters).anySatisfy(parameter -> {
+                assertThat(parameter.get("name")).isEqualTo(expectedName);
+                assertThat(parameter.get("in")).isEqualTo("header");
+                assertThat(parameter.get("required")).isEqualTo(true);
+            });
+        }
     }
 }
