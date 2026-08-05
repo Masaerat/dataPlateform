@@ -16,6 +16,9 @@ public interface DocumentDeliveryJobMapper {
     DocumentDeliveryJob findByDeliveryIdAndClientId(@Param("deliveryId") String deliveryId,
                                                     @Param("clientId") String clientId);
 
+    DocumentDeliveryJob findByClientIdAndIdempotencyKey(@Param("clientId") String clientId,
+                                                        @Param("idempotencyKey") String idempotencyKey);
+
     int update(DocumentDeliveryJob job);
 
     int failNonTerminalJobsUpdatedBefore(@Param("cutoff") LocalDateTime cutoff,

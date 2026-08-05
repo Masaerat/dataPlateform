@@ -10,6 +10,7 @@ import com.example.dataplatform.documentdelivery.security.DocumentDeliveryClient
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.boot.test.autoconfigure.MybatisTest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @MybatisTest
 class DocumentDeliveryJobMapperTests {
@@ -76,6 +78,8 @@ class DocumentDeliveryJobMapperTests {
         DocumentDeliveryJob job = new DocumentDeliveryJob();
         job.setDeliveryId("del_mapper_001");
         job.setClientId("system-a");
+        job.setIdempotencyKey("mapper-001");
+        job.setRequestFingerprint("a".repeat(64));
         job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
         job.setSourcePath("知识库/目录A");
         job.setIncludeSubfolders(true);
@@ -92,6 +96,8 @@ class DocumentDeliveryJobMapperTests {
 
         DocumentDeliveryJob found = mapper.findByDeliveryIdAndClientId("del_mapper_001", "system-a");
         assertThat(found.getSourcePath()).isEqualTo("知识库/目录A");
+        assertThat(found.getIdempotencyKey()).isEqualTo("mapper-001");
+        assertThat(found.getRequestFingerprint()).isEqualTo("a".repeat(64));
         assertThat(found.getStatus()).isEqualTo(DocumentDeliveryStatus.PENDING);
         assertThat(mapper.findByDeliveryIdAndClientId("del_mapper_001", "system-b")).isNull();
 
@@ -113,6 +119,21 @@ class DocumentDeliveryJobMapperTests {
     }
 
     @Test
+    void findsByClientAndIdempotencyKeyAndEnforcesUniquePair() {
+        insertClient("system-a");
+        insertClient("system-b");
+        DocumentDeliveryJob first = newJob("del_idempotent_a", "system-a", "shared-key");
+        DocumentDeliveryJob otherClient = newJob("del_idempotent_b", "system-b", "shared-key");
+
+        assertThat(mapper.insert(first)).isEqualTo(1);
+        assertThat(mapper.insert(otherClient)).isEqualTo(1);
+        assertThat(mapper.findByClientIdAndIdempotencyKey("system-a", "shared-key").getDeliveryId())
+                .isEqualTo("del_idempotent_a");
+        assertThatThrownBy(() -> mapper.insert(newJob("del_duplicate", "system-a", "shared-key")))
+                .isInstanceOf(DuplicateKeyException.class);
+    }
+
+    @Test
     void migrationMakesClientIdRequiredAndCreatesOwnershipIndex() throws Exception {
         try (Connection connection = dataSource.getConnection()) {
             DatabaseMetaData metadata = connection.getMetaData();
@@ -130,6 +151,34 @@ class DocumentDeliveryJobMapperTests {
                 }
             }
             assertThat(ownershipIndexColumns).containsExactly("client_id", "delivery_id");
+        }
+    }
+
+    @Test
+    void migrationRequiresIdempotencyFieldsAndCreatesUniqueClientKeyIndex() throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            DatabaseMetaData metadata = connection.getMetaData();
+            try (ResultSet keyColumn = metadata.getColumns(
+                    null, null, "DOCUMENT_DELIVERY_JOB", "IDEMPOTENCY_KEY")) {
+                assertThat(keyColumn.next()).isTrue();
+                assertThat(keyColumn.getInt("NULLABLE")).isEqualTo(DatabaseMetaData.columnNoNulls);
+            }
+            try (ResultSet fingerprintColumn = metadata.getColumns(
+                    null, null, "DOCUMENT_DELIVERY_JOB", "REQUEST_FINGERPRINT")) {
+                assertThat(fingerprintColumn.next()).isTrue();
+                assertThat(fingerprintColumn.getInt("NULLABLE")).isEqualTo(DatabaseMetaData.columnNoNulls);
+            }
+
+            List<String> idempotencyIndexColumns = new ArrayList<>();
+            try (ResultSet indexes = metadata.getIndexInfo(
+                    null, null, "DOCUMENT_DELIVERY_JOB", true, false)) {
+                while (indexes.next()) {
+                    if ("UK_DELIVERY_CLIENT_IDEMPOTENCY".equalsIgnoreCase(indexes.getString("INDEX_NAME"))) {
+                        idempotencyIndexColumns.add(indexes.getString("COLUMN_NAME").toLowerCase());
+                    }
+                }
+            }
+            assertThat(idempotencyIndexColumns).containsExactly("client_id", "idempotency_key");
         }
     }
 
@@ -193,5 +242,25 @@ class DocumentDeliveryJobMapperTests {
                         ) VALUES (?, ?, ?, ?, ?, ?)
                         """,
                 clientId, "系统 A", "0".repeat(64), true, now, now);
+    }
+
+    private DocumentDeliveryJob newJob(String deliveryId, String clientId, String idempotencyKey) {
+        LocalDateTime now = LocalDateTime.now();
+        DocumentDeliveryJob job = new DocumentDeliveryJob();
+        job.setDeliveryId(deliveryId);
+        job.setClientId(clientId);
+        job.setIdempotencyKey(idempotencyKey);
+        job.setRequestFingerprint("b".repeat(64));
+        job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
+        job.setSourcePath("知识库/目录A");
+        job.setIncludeSubfolders(true);
+        job.setRefreshPolicy(DocumentRefreshPolicy.REFRESH_IF_STALE);
+        job.setStatus(DocumentDeliveryStatus.PENDING);
+        job.setTotalDocs(0);
+        job.setExportedDocs(0);
+        job.setFailedDocs(0);
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+        return job;
     }
 }

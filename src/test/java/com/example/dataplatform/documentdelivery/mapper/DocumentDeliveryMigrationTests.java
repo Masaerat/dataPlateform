@@ -54,6 +54,15 @@ class DocumentDeliveryMigrationTests {
                         """,
                 "del_legacy", "legacy", "DINGTALK_WIKI", "历史知识库/目录",
                 true, "REFRESH_IF_STALE", "SUCCESS", 1, 1, 0, now, now);
+        jdbcTemplate.update("""
+                        INSERT INTO document_delivery_job (
+                            delivery_id, client_id, source_type, source_path, include_subfolders,
+                            refresh_policy, status, total_docs, exported_docs, failed_docs,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                "del_legacy_second", "legacy", "DINGTALK_WIKI", "历史知识库/目录二",
+                true, "REFRESH_IF_STALE", "SUCCESS", 1, 1, 0, now, now);
 
         Flyway.configure()
                 .dataSource(dataSource)
@@ -85,6 +94,19 @@ class DocumentDeliveryMigrationTests {
                         WHERE delivery_id = 'del_legacy'
                         """, String.class))
                 .isEqualTo("legacy");
+        assertThat(jdbcTemplate.queryForList("""
+                        SELECT idempotency_key
+                        FROM document_delivery_job
+                        WHERE client_id = 'legacy'
+                        ORDER BY delivery_id
+                        """, String.class))
+                .containsExactly("legacy-del_legacy", "legacy-del_legacy_second");
+        assertThat(jdbcTemplate.queryForList("""
+                        SELECT request_fingerprint
+                        FROM document_delivery_job
+                        WHERE client_id = 'legacy'
+                        """, String.class))
+                .containsOnly("0".repeat(64));
         assertThatThrownBy(() -> jdbcTemplate.update(
                 "DELETE FROM document_delivery_client WHERE client_id = 'legacy'"))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);

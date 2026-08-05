@@ -15,6 +15,8 @@ public class DocumentDeliveryJob {
     private Long id;
     private String deliveryId;
     private String clientId;
+    private String idempotencyKey;
+    private String requestFingerprint;
     private DocumentSourceType sourceType;
     private String sourcePath;
     private Boolean includeSubfolders;

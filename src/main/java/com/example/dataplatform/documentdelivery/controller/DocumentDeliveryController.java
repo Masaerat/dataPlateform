@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
@@ -40,8 +41,9 @@ public class DocumentDeliveryController {
      */
     @PostMapping
     public ResponseEntity<DocumentDeliveryCreateResponse> create(
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody DocumentDeliveryCreateRequest request) {
-        DocumentDeliveryCreateResponse response = deliveryService.create(request);
+        DocumentDeliveryCreateResponse response = deliveryService.create(idempotencyKey, request);
         return ResponseEntity.accepted()
                 .location(URI.create("/api/document-deliveries/" + response.getDeliveryId()))
                 .body(response);

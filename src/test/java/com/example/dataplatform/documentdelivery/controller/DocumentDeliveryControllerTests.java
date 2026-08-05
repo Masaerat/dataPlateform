@@ -22,6 +22,7 @@ import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -43,7 +44,7 @@ class DocumentDeliveryControllerTests {
 
     @Test
     void createsDeliveryJob() throws Exception {
-        when(deliveryService.create(any()))
+        when(deliveryService.create(eq("request-001"), any()))
                 .thenReturn(new DocumentDeliveryCreateResponse(
                         "del_001",
                         DocumentDeliveryStatus.PENDING,
@@ -54,6 +55,7 @@ class DocumentDeliveryControllerTests {
                 ));
 
         mockMvc.perform(post("/api/document-deliveries")
+                        .header("Idempotency-Key", "request-001")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -71,13 +73,14 @@ class DocumentDeliveryControllerTests {
 
     @Test
     void returnsServiceUnavailableWhenDeliveryExecutorIsBusy() throws Exception {
-        when(deliveryService.create(any()))
+        when(deliveryService.create(eq("request-busy"), any()))
                 .thenThrow(new BusinessException(
                         ErrorCode.DOCUMENT_DELIVERY_BUSY,
                         "文档交付服务繁忙，请稍后重试。"
                 ));
 
         mockMvc.perform(post("/api/document-deliveries")
+                        .header("Idempotency-Key", "request-busy")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -88,6 +91,27 @@ class DocumentDeliveryControllerTests {
                                 """))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error.code").value("DOCUMENT_DELIVERY_BUSY"));
+    }
+
+    @Test
+    void returnsConflictWhenIdempotencyKeyIsReusedForDifferentRequest() throws Exception {
+        when(deliveryService.create(eq("request-conflict"), any()))
+                .thenThrow(new BusinessException(
+                        ErrorCode.DOCUMENT_DELIVERY_IDEMPOTENCY_CONFLICT,
+                        "相同 Idempotency-Key 已用于不同的文档交付请求"
+                ));
+
+        mockMvc.perform(post("/api/document-deliveries")
+                        .header("Idempotency-Key", "request-conflict")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "path": "知识库/目录B"
+                                }
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code")
+                        .value("DOCUMENT_DELIVERY_IDEMPOTENCY_CONFLICT"));
     }
 
     @Test
@@ -172,12 +196,26 @@ class DocumentDeliveryControllerTests {
     @Test
     void returnsParamErrorWhenRefreshPolicyIsBlank() throws Exception {
         mockMvc.perform(post("/api/document-deliveries")
+                        .header("Idempotency-Key", "request-invalid-policy")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "path": "知识库/目录A",
                                   "includeSubfolders": true,
                                   "refreshPolicy": ""
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("PARAM_ERROR"));
+    }
+
+    @Test
+    void rejectsCreateWithoutIdempotencyKey() throws Exception {
+        mockMvc.perform(post("/api/document-deliveries")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "path": "知识库/目录A"
                                 }
                                 """))
                 .andExpect(status().isBadRequest())

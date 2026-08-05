@@ -19,6 +19,7 @@ import com.example.dataplatform.documentdelivery.domain.internal.DocumentDeliver
 import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackageResult;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobResponse;
+import com.example.dataplatform.documentdelivery.idempotency.DocumentDeliveryRequestFingerprint;
 import com.example.dataplatform.documentdelivery.mapper.DocumentDeliveryJobMapper;
 import com.example.dataplatform.documentdelivery.security.ClientRequestContext;
 import com.example.dataplatform.documentdelivery.security.DocumentDeliveryClientPathMapper;
@@ -27,6 +28,7 @@ import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
 import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
@@ -35,10 +37,13 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.regex.Pattern;
 
 /**
  * 文档交付任务的创建、异步执行、打包和下载编排实现。
@@ -46,6 +51,8 @@ import java.util.concurrent.RejectedExecutionException;
 @Slf4j
 @Service
 public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+    private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("[A-Za-z0-9._:-]+");
     private static final List<DingtalkExportDocumentStatus> PACKAGEABLE_STATUSES = List.of(
             DingtalkExportDocumentStatus.SUCCESS,
             DingtalkExportDocumentStatus.SKIPPED
@@ -61,6 +68,7 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
     private final DingtalkExportProperties properties;
     private final ClientRequestContext clientContext;
     private final DocumentDeliveryClientPathMapper clientPathMapper;
+    private final DocumentDeliveryRequestFingerprint requestFingerprint;
 
     /**
      * 创建 DocumentDeliveryServiceImpl 实例并注入所需依赖。
@@ -73,7 +81,8 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
                                        @Qualifier("documentDeliveryExecutor") Executor executor,
                                        DingtalkExportProperties properties,
                                        ClientRequestContext clientContext,
-                                       DocumentDeliveryClientPathMapper clientPathMapper) {
+                                       DocumentDeliveryClientPathMapper clientPathMapper,
+                                       DocumentDeliveryRequestFingerprint requestFingerprint) {
         this.deliveryJobMapper = deliveryJobMapper;
         this.pathResolveService = pathResolveService;
         this.exportService = exportService;
@@ -83,14 +92,16 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         this.properties = properties;
         this.clientContext = clientContext;
         this.clientPathMapper = clientPathMapper;
+        this.requestFingerprint = requestFingerprint;
     }
 
     /**
      * 创建任务并触发异步处理流程。
      */
     @Override
-    public DocumentDeliveryCreateResponse create(DocumentDeliveryCreateRequest request) {
+    public DocumentDeliveryCreateResponse create(String idempotencyKey, DocumentDeliveryCreateRequest request) {
         String clientId = clientContext.requireClientId();
+        String normalizedIdempotencyKey = validateIdempotencyKey(idempotencyKey);
         validateAllowedPath(
                 request.getPath(),
                 clientPathMapper.findAllowedPathPrefixesByClientId(clientId));
@@ -101,10 +112,18 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
             throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED,
                     "当前版本仅支持 REFRESH_IF_STALE");
         }
+        String fingerprint = requestFingerprint.fingerprint(request);
+        DocumentDeliveryJob existing = deliveryJobMapper.findByClientIdAndIdempotencyKey(
+                clientId, normalizedIdempotencyKey);
+        if (existing != null) {
+            return reuseExisting(existing, fingerprint);
+        }
         LocalDateTime now = LocalDateTime.now();
         DocumentDeliveryJob job = new DocumentDeliveryJob();
         job.setDeliveryId(newDeliveryId());
         job.setClientId(clientId);
+        job.setIdempotencyKey(normalizedIdempotencyKey);
+        job.setRequestFingerprint(fingerprint);
         job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
         job.setSourcePath(request.getPath());
         job.setIncludeSubfolders(request.getIncludeSubfolders() == null || request.getIncludeSubfolders());
@@ -116,7 +135,16 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         job.setMessage("文档交付任务已创建。");
         job.setCreatedAt(now);
         job.setUpdatedAt(now);
-        deliveryJobMapper.insert(job);
+        try {
+            deliveryJobMapper.insert(job);
+        } catch (DuplicateKeyException exception) {
+            DocumentDeliveryJob concurrentWinner = deliveryJobMapper.findByClientIdAndIdempotencyKey(
+                    clientId, normalizedIdempotencyKey);
+            if (concurrentWinner == null) {
+                throw exception;
+            }
+            return reuseExisting(concurrentWinner, fingerprint);
+        }
 
         try {
             CompletableFuture.runAsync(() -> runDelivery(job), executor);
@@ -125,14 +153,7 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
             fail(job, ErrorCode.DOCUMENT_DELIVERY_BUSY, message);
             throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_BUSY, message);
         }
-        return new DocumentDeliveryCreateResponse(
-                job.getDeliveryId(),
-                DocumentDeliveryStatus.PENDING,
-                job.getSourcePath(),
-                job.getSourceType(),
-                null,
-                "文档交付任务已创建。"
-        );
+        return toCreateResponse(job);
     }
 
     /**
@@ -294,6 +315,44 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         deliveryJobMapper.update(job);
         log.warn("Document delivery job failed, deliveryId={}, errorCode={}, message={}",
                 job.getDeliveryId(), errorCode, message);
+    }
+
+    private String validateIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "Idempotency-Key 请求头不能为空");
+        }
+        String normalized = idempotencyKey.trim();
+        if (normalized.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    "Idempotency-Key 请求头长度不能超过 " + MAX_IDEMPOTENCY_KEY_LENGTH + " 个字符");
+        }
+        if (!IDEMPOTENCY_KEY_PATTERN.matcher(normalized).matches()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    "Idempotency-Key 只能包含英文字母、数字、点、下划线、冒号和连字符");
+        }
+        return normalized.toLowerCase(Locale.ROOT);
+    }
+
+    private DocumentDeliveryCreateResponse reuseExisting(DocumentDeliveryJob existing, String fingerprint) {
+        if (!Objects.equals(existing.getRequestFingerprint(), fingerprint)) {
+            throw new BusinessException(
+                    ErrorCode.DOCUMENT_DELIVERY_IDEMPOTENCY_CONFLICT,
+                    "相同 Idempotency-Key 已用于不同的文档交付请求");
+        }
+        return toCreateResponse(existing);
+    }
+
+    private DocumentDeliveryCreateResponse toCreateResponse(DocumentDeliveryJob job) {
+        return new DocumentDeliveryCreateResponse(
+                job.getDeliveryId(),
+                job.getStatus(),
+                job.getSourcePath(),
+                job.getSourceType(),
+                job.getStatus() == DocumentDeliveryStatus.SUCCESS
+                        ? "/api/document-deliveries/" + job.getDeliveryId() + "/download"
+                        : null,
+                job.getMessage()
+        );
     }
 
     /**

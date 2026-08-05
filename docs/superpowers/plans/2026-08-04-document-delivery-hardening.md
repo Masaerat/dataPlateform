@@ -327,6 +327,8 @@ git commit -m "feat: publish immutable dingtalk document cache"
 - Create: `src/main/java/com/example/dataplatform/documentdelivery/recovery/DocumentDeliveryRecoveryService.java`
 - Create: `src/main/java/com/example/dataplatform/documentdelivery/recovery/DocumentDeliveryRecoveryRunner.java`
 - Modify: `src/main/java/com/example/dataplatform/documentdelivery/mapper/DocumentDeliveryJobMapper.java`
+- Modify: `src/main/java/com/example/dataplatform/common/exception/ErrorCode.java`
+- Modify: `src/main/java/com/example/dataplatform/common/exception/GlobalExceptionHandler.java`
 - Modify: `src/main/resources/mapper/DocumentDeliveryJobMapper.xml`
 - Modify: `src/main/java/com/example/dataplatform/documentdelivery/service/impl/DocumentDeliveryServiceImpl.java`
 - Modify: `src/main/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentTaskScheduler.java`
@@ -522,16 +524,22 @@ git commit -m "feat: isolate document deliveries by client"
 - Create: `src/main/resources/db/migration/V8__add_document_delivery_idempotency.sql`
 - Create: `src/test/java/com/example/dataplatform/documentdelivery/idempotency/DocumentDeliveryRequestFingerprintTests.java`
 - Modify: `src/test/java/com/example/dataplatform/documentdelivery/service/impl/DocumentDeliveryServiceImplTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/controller/DocumentDeliveryControllerTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/mapper/DocumentDeliveryJobMapperTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/mapper/DocumentDeliveryMigrationTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/recovery/DocumentDeliveryRecoveryServiceTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/security/ClientAuthenticationFilterTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/security/DocumentDeliveryAuthenticationIntegrationTests.java`
 
 **Interfaces:**
 - Consumes: `Idempotency-Key`、客户端 ID 和创建请求。
 - Produces: `String fingerprint(DocumentDeliveryCreateRequest request)`；相同请求复用任务、冲突请求返回 409。
 
-- [ ] **Step 1: 编写规范化指纹测试**
+- [x] **Step 1: 编写规范化指纹测试**
 
 断言 `includeSubfolders=null` 与 `true` 生成相同指纹，`refreshPolicy=null` 与 `REFRESH_IF_STALE` 生成相同指纹，路径或递归选项变化时指纹不同。
 
-- [ ] **Step 2: 编写重复和冲突请求测试**
+- [x] **Step 2: 编写重复和冲突请求测试**
 
 ```java
 DocumentDeliveryCreateResponse first = service.create("key-001", request);
@@ -543,7 +551,9 @@ verify(exportService, times(1)).create(any());
 
 相同 Key 配不同路径时断言 `DOCUMENT_DELIVERY_IDEMPOTENCY_CONFLICT`。
 
-- [ ] **Step 3: 运行测试并确认失败**
+补充验证不同客户端可复用相同 Key、大小写不同的 Key 按统一规范复用、非 ASCII Key 被拒绝、缺少 Header 返回 400、冲突返回 409，以及数据库联合唯一约束。
+
+- [x] **Step 3: 运行测试并确认失败**
 
 Run:
 
@@ -553,7 +563,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryRequestFingerprin
 
 Expected: 指纹组件和幂等查询不存在而失败。
 
-- [ ] **Step 4: 实现唯一约束和竞争处理**
+- [x] **Step 4: 实现唯一约束和竞争处理**
 
 新增 `V8__add_document_delivery_idempotency.sql`，增加：
 
@@ -563,7 +573,9 @@ UNIQUE KEY uk_delivery_client_idempotency (client_id, idempotency_key)
 
 service 先查询已有记录；并发插入遇到唯一约束时重新查询。已有指纹一致则返回原任务，不一致则抛出冲突。
 
-- [ ] **Step 5: 运行测试并提交**
+`Idempotency-Key` 去除首尾空白并使用 `Locale.ROOT` 统一转为小写，最大长度为 128 个字符，只允许 `[A-Za-z0-9._:-]`，保证 MySQL 与 H2 在默认排序规则不同时仍具有一致语义。V8 为历史任务回填 `legacy-{deliveryId}` 和 64 位零指纹，再建立联合唯一索引。
+
+- [x] **Step 5: 运行测试并提交**
 
 Run:
 
@@ -572,6 +584,8 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryRequestFingerprin
 ```
 
 Expected: 全部通过。
+
+实际验证：定向测试 40 个、文档交付模块测试 68 个、全量测试 142 个均通过；全量测试中 1 个容量测试按配置跳过。独立复审未发现 Critical，提出的 Key 跨数据库一致性和历史迁移断言问题均已修复。
 
 ```powershell
 git add src/main/java/com/example/dataplatform/documentdelivery src/main/resources/db/migration/V8__add_document_delivery_idempotency.sql src/main/resources/mapper/DocumentDeliveryJobMapper.xml src/test/java/com/example/dataplatform/documentdelivery

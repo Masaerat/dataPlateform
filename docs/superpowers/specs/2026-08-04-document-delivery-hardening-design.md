@@ -208,11 +208,22 @@ includeSubfolders
 refreshPolicy
 ```
 
+规范化规则：
+
+- `includeSubfolders` 未传时按 `true` 计算；
+- `refreshPolicy` 未传时按 `REFRESH_IF_STALE` 计算；
+- `Idempotency-Key` 必须为非空字符串，最大长度 128 个字符，只允许 `[A-Za-z0-9._:-]`；
+- `Idempotency-Key` 去除首尾空白后使用 `Locale.ROOT` 统一转为小写，因此 Key 不区分大小写。
+
 处理规则：
 
 - 首次请求：创建任务并返回新的 `deliveryId`。
 - 相同客户端、相同幂等键、相同指纹：返回已有任务，不重复导出。
 - 相同客户端、相同幂等键、不同指纹：返回 `409 DOCUMENT_DELIVERY_IDEMPOTENCY_CONFLICT`。
+- 不同客户端可以使用相同幂等键，任务仍按 `client_id` 完全隔离。
+- 两个并发请求同时首次写入时，由数据库联合唯一约束决定胜出任务；插入失败方重新查询并执行相同的指纹比较。
+
+V8 迁移为历史任务生成 `legacy-{deliveryId}` 幂等键和 64 位零指纹，保证多条历史数据可以安全建立联合唯一索引。
 
 ## 8. 安全的本地缓存
 
@@ -312,6 +323,7 @@ Idempotency-Key: business-request-001
 ```
 
 成功返回 `202 Accepted`，并通过 `Location` 返回状态地址。
+同一个客户端后续重试时必须继续使用同一个 `Idempotency-Key`；Key 不区分大小写，但不能把同一个 Key 用于不同请求参数。
 
 当前只接受：
 

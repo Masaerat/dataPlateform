@@ -9,7 +9,7 @@ import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobRe
  * 文档交付服务接口。
  */
 public interface DocumentDeliveryService {
-    DocumentDeliveryCreateResponse create(DocumentDeliveryCreateRequest request);
+    DocumentDeliveryCreateResponse create(String idempotencyKey, DocumentDeliveryCreateRequest request);
 
     DocumentDeliveryJobResponse get(String deliveryId);
 

@@ -85,6 +85,8 @@ class DocumentDeliveryRecoveryServiceTests {
         DocumentDeliveryJob job = new DocumentDeliveryJob();
         job.setDeliveryId(deliveryId);
         job.setClientId("system-a");
+        job.setIdempotencyKey("recovery-" + deliveryId);
+        job.setRequestFingerprint("0".repeat(64));
         job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
         job.setSourcePath("知识库/目录A");
         job.setIncludeSubfolders(true);

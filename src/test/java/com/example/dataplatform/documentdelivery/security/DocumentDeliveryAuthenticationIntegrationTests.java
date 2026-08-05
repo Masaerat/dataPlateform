@@ -78,7 +78,7 @@ class DocumentDeliveryAuthenticationIntegrationTests {
 
     @Test
     void productionFilterRegistrationAcceptsValidCredentials() throws Exception {
-        when(deliveryService.create(any())).thenReturn(new DocumentDeliveryCreateResponse(
+        when(deliveryService.create(any(), any())).thenReturn(new DocumentDeliveryCreateResponse(
                 "del_integration", DocumentDeliveryStatus.PENDING, "知识库A/研发部/项目一",
                 DocumentSourceType.DINGTALK_WIKI, null, "文档交付任务已创建。"));
 
@@ -88,11 +88,12 @@ class DocumentDeliveryAuthenticationIntegrationTests {
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.deliveryId").value("del_integration"));
 
-        verify(deliveryService).create(any());
+        verify(deliveryService).create(any(), any());
     }
 
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder createRequest() {
         return post("/api/document-deliveries")
+                .header("Idempotency-Key", "security-integration-request")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {

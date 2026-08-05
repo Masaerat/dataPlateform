@@ -7,6 +7,8 @@
         <id column="id" property="id"/>
         <result column="delivery_id" property="deliveryId"/>
         <result column="client_id" property="clientId"/>
+        <result column="idempotency_key" property="idempotencyKey"/>
+        <result column="request_fingerprint" property="requestFingerprint"/>
         <result column="source_type" property="sourceType" javaType="com.example.dataplatform.documentdelivery.domain.enums.DocumentSourceType"/>
         <result column="source_path" property="sourcePath"/>
         <result column="include_subfolders" property="includeSubfolders"/>
@@ -30,11 +32,13 @@
 
     <insert id="insert" parameterType="com.example.dataplatform.documentdelivery.domain.entity.DocumentDeliveryJob">
         INSERT INTO document_delivery_job (
-            delivery_id, client_id, source_type, source_path, include_subfolders, refresh_policy, status,
+            delivery_id, client_id, idempotency_key, request_fingerprint,
+            source_type, source_path, include_subfolders, refresh_policy, status,
             export_job_id, package_path, package_size_bytes, total_docs, exported_docs, failed_docs,
             message, error_code, error_message, started_at, finished_at, expires_at, created_at, updated_at
         ) VALUES (
-            #{deliveryId}, #{clientId}, #{sourceType}, #{sourcePath}, #{includeSubfolders}, #{refreshPolicy}, #{status},
+            #{deliveryId}, #{clientId}, #{idempotencyKey}, #{requestFingerprint},
+            #{sourceType}, #{sourcePath}, #{includeSubfolders}, #{refreshPolicy}, #{status},
             #{exportJobId}, #{packagePath}, #{packageSizeBytes}, #{totalDocs}, #{exportedDocs}, #{failedDocs},
             #{message}, #{errorCode}, #{errorMessage}, #{startedAt}, #{finishedAt}, #{expiresAt}, #{createdAt}, #{updatedAt}
         )
@@ -45,6 +49,13 @@
         FROM document_delivery_job
         WHERE delivery_id = #{deliveryId}
           AND client_id = #{clientId}
+    </select>
+
+    <select id="findByClientIdAndIdempotencyKey" resultMap="DeliveryJobResultMap">
+        SELECT *
+        FROM document_delivery_job
+        WHERE client_id = #{clientId}
+          AND idempotency_key = #{idempotencyKey}
     </select>
 
     <update id="update" parameterType="com.example.dataplatform.documentdelivery.domain.entity.DocumentDeliveryJob">

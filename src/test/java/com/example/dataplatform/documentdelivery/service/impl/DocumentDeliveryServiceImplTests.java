@@ -18,6 +18,7 @@ import com.example.dataplatform.documentdelivery.domain.enums.DocumentRefreshPol
 import com.example.dataplatform.documentdelivery.domain.enums.DocumentSourceType;
 import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackageResult;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
+import com.example.dataplatform.documentdelivery.idempotency.DocumentDeliveryRequestFingerprint;
 import com.example.dataplatform.documentdelivery.mapper.DocumentDeliveryJobMapper;
 import com.example.dataplatform.documentdelivery.security.ClientRequestContext;
 import com.example.dataplatform.documentdelivery.security.DocumentDeliveryClientPathMapper;
@@ -25,6 +26,7 @@ import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
 import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.dao.DuplicateKeyException;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -40,6 +42,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -63,7 +66,8 @@ class DocumentDeliveryServiceImplTests {
             directExecutor,
             properties,
             clientContext,
-            clientPathMapper
+            clientPathMapper,
+            new DocumentDeliveryRequestFingerprint()
     );
 
     DocumentDeliveryServiceImplTests() {
@@ -108,7 +112,7 @@ class DocumentDeliveryServiceImplTests {
                 .thenReturn(new DocumentPackageResult(Path.of("E:/exports/dingtalk-delivery/.packages/del_fixed.zip"),
                         1024L, 2, 0));
 
-        DocumentDeliveryCreateResponse response = service.create(request);
+        DocumentDeliveryCreateResponse response = service.create("request-001", request);
 
         assertThat(response.getDeliveryId()).startsWith("del_");
         DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryIdAndClientId(response.getDeliveryId(), "system-a");
@@ -138,7 +142,7 @@ class DocumentDeliveryServiceImplTests {
         request.setPath("知识库/目录A");
         request.setRefreshPolicy(DocumentRefreshPolicy.FORCE_REFRESH);
 
-        assertThatThrownBy(() -> service.create(request))
+        assertThatThrownBy(() -> service.create("request-unsupported", request))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode())
                                 .isEqualTo(ErrorCode.DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED));
@@ -152,7 +156,7 @@ class DocumentDeliveryServiceImplTests {
         request.setPath("知识库/目录A");
         request.setRefreshPolicy(DocumentRefreshPolicy.USE_CACHE);
 
-        assertThatThrownBy(() -> service.create(request))
+        assertThatThrownBy(() -> service.create("request-unsupported", request))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode())
                                 .isEqualTo(ErrorCode.DOCUMENT_DELIVERY_REFRESH_POLICY_UNSUPPORTED));
@@ -169,7 +173,7 @@ class DocumentDeliveryServiceImplTests {
         when(pathResolveService.resolve("知识库/不存在目录"))
                 .thenThrow(new BusinessException(ErrorCode.DINGTALK_NODE_NOT_FOUND, "Node not found: 不存在目录"));
 
-        DocumentDeliveryCreateResponse response = service.create(request);
+        DocumentDeliveryCreateResponse response = service.create("request-001", request);
 
         DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryIdAndClientId(response.getDeliveryId(), "system-a");
         assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
@@ -206,13 +210,14 @@ class DocumentDeliveryServiceImplTests {
                 rejectingExecutor,
                 properties,
                 clientContext,
-                clientPathMapper
+                clientPathMapper,
+                new DocumentDeliveryRequestFingerprint()
         );
         DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
         request.setPath("知识库/目录A");
         request.setRefreshPolicy(DocumentRefreshPolicy.REFRESH_IF_STALE);
 
-        assertThatThrownBy(() -> rejectingService.create(request))
+        assertThatThrownBy(() -> rejectingService.create("request-busy", request))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_BUSY));
 
@@ -235,9 +240,9 @@ class DocumentDeliveryServiceImplTests {
         DocumentDeliveryCreateRequest descendant = request("知识库A/研发部/项目一");
         DocumentDeliveryCreateRequest secondPrefix = request("知识库B/产品部/项目二");
 
-        DocumentDeliveryCreateResponse exactResponse = queuedService.create(exact);
-        DocumentDeliveryCreateResponse descendantResponse = queuedService.create(descendant);
-        DocumentDeliveryCreateResponse secondPrefixResponse = queuedService.create(secondPrefix);
+        DocumentDeliveryCreateResponse exactResponse = queuedService.create("allowed-exact", exact);
+        DocumentDeliveryCreateResponse descendantResponse = queuedService.create("allowed-descendant", descendant);
+        DocumentDeliveryCreateResponse secondPrefixResponse = queuedService.create("allowed-second", secondPrefix);
 
         assertThat(deliveryJobMapper.findByDeliveryIdAndClientId(exactResponse.getDeliveryId(), "system-a")).isNotNull();
         assertThat(deliveryJobMapper.findByDeliveryIdAndClientId(descendantResponse.getDeliveryId(), "system-a")).isNotNull();
@@ -252,16 +257,16 @@ class DocumentDeliveryServiceImplTests {
         DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
         });
 
-        assertThatThrownBy(() -> queuedService.create(request("知识库A/财务部")))
+        assertThatThrownBy(() -> queuedService.create("forbidden-1", request("知识库A/财务部")))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
-        assertThatThrownBy(() -> queuedService.create(request("知识库A/研发部2")))
+        assertThatThrownBy(() -> queuedService.create("forbidden-2", request("知识库A/研发部2")))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
-        assertThatThrownBy(() -> queuedService.create(request("知识库B/研发部")))
+        assertThatThrownBy(() -> queuedService.create("forbidden-3", request("知识库B/研发部")))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
-        assertThatThrownBy(() -> queuedService.create(request("知识库A/研发部/../财务部")))
+        assertThatThrownBy(() -> queuedService.create("forbidden-4", request("知识库A/研发部/../财务部")))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
         assertThat(deliveryJobMapper.isEmpty()).isTrue();
@@ -273,7 +278,7 @@ class DocumentDeliveryServiceImplTests {
         DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
         });
 
-        assertThatThrownBy(() -> queuedService.create(request("知识库A/研发部")))
+        assertThatThrownBy(() -> queuedService.create("no-permission", request("知识库A/研发部")))
                 .isInstanceOfSatisfying(BusinessException.class, exception ->
                         assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
         assertThat(deliveryJobMapper.isEmpty()).isTrue();
@@ -301,10 +306,97 @@ class DocumentDeliveryServiceImplTests {
         assertThat(service.download("del-owned").path()).isEqualTo(packagePath);
     }
 
+    @Test
+    void reusesExistingJobForSameClientKeyAndFingerprint() {
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+        DocumentDeliveryCreateRequest request = request("知识库/目录A");
+
+        DocumentDeliveryCreateResponse first = queuedService.create("repeat-001", request);
+        DocumentDeliveryCreateResponse repeated = queuedService.create("repeat-001", request);
+
+        assertThat(repeated.getDeliveryId()).isEqualTo(first.getDeliveryId());
+        assertThat(deliveryJobMapper.jobs).hasSize(1);
+    }
+
+    @Test
+    void normalizesIdempotencyKeyCaseConsistentlyAcrossDatabases() {
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+        DocumentDeliveryCreateRequest request = request("知识库/目录A");
+
+        DocumentDeliveryCreateResponse first = queuedService.create("Order-001", request);
+        DocumentDeliveryCreateResponse repeated = queuedService.create("order-001", request);
+
+        assertThat(repeated.getDeliveryId()).isEqualTo(first.getDeliveryId());
+        assertThat(deliveryJobMapper.jobs).hasSize(1);
+    }
+
+    @Test
+    void rejectsNonAsciiIdempotencyKeyToKeepDatabaseSemanticsStable() {
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+
+        assertThatThrownBy(() -> queuedService.create("résumé-001", request("知识库/目录A")))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.PARAM_ERROR));
+        assertThat(deliveryJobMapper.jobs).isEmpty();
+    }
+
+    @Test
+    void rejectsSameClientKeyWithDifferentFingerprint() {
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+        queuedService.create("conflict-001", request("知识库/目录A"));
+
+        assertThatThrownBy(() -> queuedService.create("conflict-001", request("知识库/目录B")))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode())
+                                .isEqualTo(ErrorCode.DOCUMENT_DELIVERY_IDEMPOTENCY_CONFLICT));
+        assertThat(deliveryJobMapper.jobs).hasSize(1);
+    }
+
+    @Test
+    void allowsDifferentClientsToUseSameIdempotencyKey() {
+        when(clientPathMapper.findAllowedPathPrefixesByClientId("system-b")).thenReturn(List.of("知识库"));
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+
+        DocumentDeliveryCreateResponse clientA = queuedService.create("shared-001", request("知识库/目录A"));
+        when(clientContext.requireClientId()).thenReturn("system-b");
+        DocumentDeliveryCreateResponse clientB = queuedService.create("shared-001", request("知识库/目录A"));
+
+        assertThat(clientB.getDeliveryId()).isNotEqualTo(clientA.getDeliveryId());
+        assertThat(deliveryJobMapper.jobs).hasSize(2);
+    }
+
+    @Test
+    void reloadsExistingJobWhenConcurrentInsertWins() {
+        DocumentDeliveryJobMapper mapper = mock(DocumentDeliveryJobMapper.class);
+        DocumentDeliveryCreateRequest request = request("知识库/目录A");
+        DocumentDeliveryRequestFingerprint fingerprint = new DocumentDeliveryRequestFingerprint();
+        DocumentDeliveryJob winner = newJob("del_winner", DocumentDeliveryStatus.PENDING);
+        winner.setIdempotencyKey("race-001");
+        winner.setRequestFingerprint(fingerprint.fingerprint(request));
+        when(mapper.findByClientIdAndIdempotencyKey("system-a", "race-001"))
+                .thenReturn(null, winner);
+        when(mapper.insert(any())).thenThrow(new DuplicateKeyException("duplicate"));
+        DocumentDeliveryServiceImpl racingService = new DocumentDeliveryServiceImpl(
+                mapper, pathResolveService, exportService, exportDocumentMapper, packageService,
+                directExecutor, properties, clientContext, clientPathMapper, fingerprint);
+
+        DocumentDeliveryCreateResponse response = racingService.create("race-001", request);
+
+        assertThat(response.getDeliveryId()).isEqualTo("del_winner");
+        verify(mapper, times(2)).findByClientIdAndIdempotencyKey("system-a", "race-001");
+        verifyNoInteractions(pathResolveService, exportService, packageService);
+    }
+
     private DocumentDeliveryServiceImpl serviceWithExecutor(Executor executor) {
         return new DocumentDeliveryServiceImpl(
                 deliveryJobMapper, pathResolveService, exportService, exportDocumentMapper,
-                packageService, executor, properties, clientContext, clientPathMapper);
+                packageService, executor, properties, clientContext, clientPathMapper,
+                new DocumentDeliveryRequestFingerprint());
     }
 
     private DocumentDeliveryCreateRequest request(String path) {
@@ -356,6 +448,15 @@ class DocumentDeliveryServiceImplTests {
         public int update(DocumentDeliveryJob job) {
             jobs.put(job.getDeliveryId(), job);
             return 1;
+        }
+
+        @Override
+        public DocumentDeliveryJob findByClientIdAndIdempotencyKey(String clientId, String idempotencyKey) {
+            return jobs.values().stream()
+                    .filter(job -> clientId.equals(job.getClientId()))
+                    .filter(job -> idempotencyKey.equals(job.getIdempotencyKey()))
+                    .findFirst()
+                    .orElse(null);
         }
 
         @Override
