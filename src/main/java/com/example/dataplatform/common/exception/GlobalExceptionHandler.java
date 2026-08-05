@@ -19,8 +19,10 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiError> handleBusinessException(BusinessException exception) {
         HttpStatus status = switch (exception.getErrorCode()) {
-            case NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case NOT_FOUND, DOCUMENT_DELIVERY_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case DOCUMENT_DELIVERY_BUSY -> HttpStatus.SERVICE_UNAVAILABLE;
+            case DOCUMENT_DELIVERY_UNAUTHORIZED -> HttpStatus.UNAUTHORIZED;
+            case DOCUMENT_DELIVERY_CLIENT_DISABLED, DOCUMENT_DELIVERY_PATH_FORBIDDEN -> HttpStatus.FORBIDDEN;
             default -> HttpStatus.BAD_REQUEST;
         };
         return ResponseEntity.status(status)

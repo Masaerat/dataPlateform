@@ -129,6 +129,30 @@ class DocumentDeliveryControllerTests {
     }
 
     @Test
+    void hidesOtherClientsDeliveryFromQuery() throws Exception {
+        when(deliveryService.get("del-owned"))
+                .thenThrow(new BusinessException(
+                        ErrorCode.DOCUMENT_DELIVERY_NOT_FOUND,
+                        "Document delivery job not found: del-owned"));
+
+        mockMvc.perform(get("/api/document-deliveries/del-owned"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("DOCUMENT_DELIVERY_NOT_FOUND"));
+    }
+
+    @Test
+    void hidesOtherClientsDeliveryFromDownload() throws Exception {
+        when(deliveryService.download("del-owned"))
+                .thenThrow(new BusinessException(
+                        ErrorCode.DOCUMENT_DELIVERY_NOT_FOUND,
+                        "Document delivery job not found: del-owned"));
+
+        mockMvc.perform(get("/api/document-deliveries/del-owned/download"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("DOCUMENT_DELIVERY_NOT_FOUND"));
+    }
+
+    @Test
     void responseTypeDoesNotExposeInternalMetadata() {
         assertThat(DocumentDeliveryJobResponse.class.getDeclaredFields())
                 .extracting(java.lang.reflect.Field::getName)

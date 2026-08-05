@@ -13,7 +13,8 @@ import java.time.LocalDateTime;
 public interface DocumentDeliveryJobMapper {
     int insert(DocumentDeliveryJob job);
 
-    DocumentDeliveryJob findByDeliveryId(String deliveryId);
+    DocumentDeliveryJob findByDeliveryIdAndClientId(@Param("deliveryId") String deliveryId,
+                                                    @Param("clientId") String clientId);
 
     int update(DocumentDeliveryJob job);
 

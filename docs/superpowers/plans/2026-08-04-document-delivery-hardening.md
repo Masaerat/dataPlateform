@@ -412,9 +412,14 @@ git commit -m "feat: recover interrupted document delivery jobs"
 
 **Files:**
 - Create: `src/main/resources/db/migration/V4__add_document_delivery_clients.sql`
+- Create: `src/main/resources/db/migration/V5__split_document_delivery_client_paths.sql`
+- Create: `src/main/resources/db/migration/V6__enforce_document_delivery_job_ownership.sql`
+- Create: `src/main/resources/db/migration/V7__reserve_legacy_document_delivery_client.sql`
 - Create: `src/main/java/com/example/dataplatform/documentdelivery/security/DocumentDeliveryClient.java`
 - Create: `src/main/java/com/example/dataplatform/documentdelivery/security/DocumentDeliveryClientMapper.java`
+- Create: `src/main/java/com/example/dataplatform/documentdelivery/security/DocumentDeliveryClientPathMapper.java`
 - Create: `src/main/resources/mapper/DocumentDeliveryClientMapper.xml`
+- Create: `src/main/resources/mapper/DocumentDeliveryClientPathMapper.xml`
 - Create: `src/main/java/com/example/dataplatform/documentdelivery/security/ClientRequestContext.java`
 - Create: `src/main/java/com/example/dataplatform/documentdelivery/security/ClientApiKeyVerifier.java`
 - Create: `src/main/java/com/example/dataplatform/documentdelivery/security/ClientAuthenticationFilter.java`
@@ -423,29 +428,37 @@ git commit -m "feat: recover interrupted document delivery jobs"
 - Modify: `src/main/java/com/example/dataplatform/documentdelivery/mapper/DocumentDeliveryJobMapper.java`
 - Modify: `src/main/resources/mapper/DocumentDeliveryJobMapper.xml`
 - Modify: `src/main/java/com/example/dataplatform/documentdelivery/service/impl/DocumentDeliveryServiceImpl.java`
+- Modify: `src/main/java/com/example/dataplatform/common/exception/ErrorCode.java`
+- Modify: `src/main/java/com/example/dataplatform/common/exception/GlobalExceptionHandler.java`
+- Modify: `src/main/java/com/example/dataplatform/config/MyBatisConfig.java`
 - Create: `src/test/java/com/example/dataplatform/documentdelivery/security/ClientAuthenticationFilterTests.java`
 - Modify: `src/test/java/com/example/dataplatform/documentdelivery/controller/DocumentDeliveryControllerTests.java`
 - Modify: `src/test/java/com/example/dataplatform/documentdelivery/mapper/DocumentDeliveryJobMapperTests.java`
+- Create: `src/test/java/com/example/dataplatform/documentdelivery/mapper/DocumentDeliveryMigrationTests.java`
+- Modify: `src/test/java/com/example/dataplatform/documentdelivery/recovery/DocumentDeliveryRecoveryServiceTests.java`
+- Create: `src/test/java/com/example/dataplatform/documentdelivery/security/DocumentDeliveryAuthenticationIntegrationTests.java`
 
 **Interfaces:**
 - Consumes: `X-Client-Id`、`X-Api-Key` 和客户端数据库记录。
-- Produces: `ClientRequestContext.requireClientId()`；按 `deliveryId + clientId` 查询任务。
+- Produces: `ClientRequestContext.requireClientId()`；`DocumentDeliveryClientPathMapper.findAllowedPathPrefixesByClientId(clientId)`；按 `deliveryId + clientId` 查询任务。
 
-- [ ] **Step 1: 编写迁移和 mapper 测试**
+- [x] **Step 1: 编写迁移和 mapper 测试**
 
-断言 `document_delivery_client` 可以按 `client_id` 查询，并断言 `document_delivery_job.client_id` 非空且有 `(client_id, delivery_id)` 索引。
+断言 `document_delivery_client` 可以按 `client_id` 查询；`document_delivery_client_path` 可以返回同一客户端的多条路径；客户端表不再包含旧路径字段；V4 单路径数据可自动迁移；`legacy` 客户端存在且停用；并断言 `document_delivery_job.client_id` 非空、有 `(client_id, delivery_id)` 索引和客户端外键。
 
-- [ ] **Step 2: 编写鉴权过滤器测试**
+- [x] **Step 2: 编写鉴权过滤器测试**
 
-覆盖四种情况：缺少请求头返回 401、错误 Key 返回 401、停用客户端返回 403、正确凭证进入 Controller。测试响应使用稳定错误码。
+覆盖四种情况：缺少请求头返回 401、错误 Key 返回 401、停用客户端返回 403、正确凭证进入 Controller。测试响应使用稳定错误码，并覆盖 context path 和矩阵参数不能绕过过滤器。
 
-增加路径范围测试：客户端允许前缀为 `知识库A/研发部` 时，该前缀下路径可以创建任务，`知识库A/财务部` 和其他知识库路径返回 403。
+使用完整 Spring 上下文验证生产 `FilterRegistrationBean`、MyBatis Mapper 和 Flyway 装配：无凭证被过滤器拒绝，正确凭证只执行一次 Controller 调用。
 
-- [ ] **Step 3: 编写跨客户端隔离测试**
+增加路径范围测试：同一客户端允许 `知识库A/研发部` 和 `知识库B/产品部` 时，两条路径及其子目录都可以创建任务；其他路径、相似字符串前缀、`.`、`..` 返回 403；没有路径权限时默认返回 403。
+
+- [x] **Step 3: 编写跨客户端隔离测试**
 
 客户端 A 创建任务后，客户端 B 查询和下载同一 `deliveryId` 均返回 404；客户端 A 正常查询和下载。
 
-- [ ] **Step 4: 运行测试并确认失败**
+- [x] **Step 4: 运行测试并确认失败**
 
 Run:
 
@@ -455,7 +468,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=ClientAuthenticationFilterTests,D
 
 Expected: 表、过滤器或按客户端查询能力不存在而失败。
 
-- [ ] **Step 5: 实现客户端身份存储和校验**
+- [x] **Step 5: 实现客户端身份存储和校验**
 
 API Key verifier 使用：
 
@@ -465,9 +478,9 @@ byte[] actual = digest.digest(apiKey.getBytes(StandardCharsets.UTF_8));
 boolean matched = MessageDigest.isEqual(actual, HexFormat.of().parseHex(client.getApiKeyHash()));
 ```
 
-过滤器只拦截 `/api/document-deliveries/**`，成功后把 `clientId` 放入 request attribute，由 request-scoped `ClientRequestContext` 读取。
+过滤器只拦截 `/api/document-deliveries/**`，成功后只把 `clientId` 放入 request attribute，由 request-scoped `ClientRequestContext` 读取。路径权限由业务服务独立查询，过滤器不承担授权数据加载。
 
-- [ ] **Step 6: 实现任务归属查询**
+- [x] **Step 6: 实现任务归属查询和多路径授权**
 
 mapper 方法改为：
 
@@ -477,20 +490,20 @@ DocumentDeliveryJob findByDeliveryIdAndClientId(
         @Param("clientId") String clientId);
 ```
 
-创建任务写入当前 `clientId`；查询、下载和 `requireJob` 必须使用当前 `clientId`。创建前按规范化后的 `/` 分段路径校验 `allowedPathPrefix`，必须是完整路径段前缀，不能使用简单字符串 `startsWith`。不要提供无归属校验的 Controller 调用路径。
+创建任务写入当前 `clientId`；查询、下载和 `requireJob` 必须使用当前 `clientId`。V5 先把 V4 的单路径历史数据迁移到 `document_delivery_client_path`，再删除客户端表旧路径字段。V6 创建停用的 `legacy` 客户端并增加任务归属外键，V7 强制重置可能冲突的同名客户端为系统保留且停用。创建前查询当前客户端全部路径，按规范化后的 `/` 完整路径段匹配任意前缀；不能使用简单字符串 `startsWith`，不能接受 `.`、`..`，没有路径记录时默认拒绝。不要提供无归属校验的 Controller 调用路径。
 
-- [ ] **Step 7: 运行测试并提交**
+- [x] **Step 7: 运行测试并提交**
 
 Run:
 
 ```powershell
-E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=ClientAuthenticationFilterTests,DocumentDeliveryControllerTests,DocumentDeliveryServiceImplTests,DocumentDeliveryJobMapperTests test
+E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=ClientAuthenticationFilterTests,DocumentDeliveryAuthenticationIntegrationTests,DocumentDeliveryControllerTests,DocumentDeliveryServiceImplTests,DocumentDeliveryJobMapperTests,DocumentDeliveryMigrationTests,DocumentDeliveryRecoveryServiceTests test
 ```
 
 Expected: 全部通过。
 
 ```powershell
-git add src/main/resources/db/migration/V4__add_document_delivery_clients.sql src/main/resources/mapper src/main/java/com/example/dataplatform/documentdelivery src/main/java/com/example/dataplatform/config/DocumentDeliveryWebConfig.java src/test/java/com/example/dataplatform/documentdelivery
+git add docs/superpowers/specs/2026-08-04-document-delivery-hardening-design.md docs/superpowers/plans/2026-08-04-document-delivery-hardening.md src/main/resources/db/migration/V4__add_document_delivery_clients.sql src/main/resources/db/migration/V5__split_document_delivery_client_paths.sql src/main/resources/db/migration/V6__enforce_document_delivery_job_ownership.sql src/main/resources/db/migration/V7__reserve_legacy_document_delivery_client.sql src/main/resources/mapper src/main/java/com/example/dataplatform/common/exception/ErrorCode.java src/main/java/com/example/dataplatform/common/exception/GlobalExceptionHandler.java src/main/java/com/example/dataplatform/config/MyBatisConfig.java src/main/java/com/example/dataplatform/config/DocumentDeliveryWebConfig.java src/main/java/com/example/dataplatform/documentdelivery src/test/java/com/example/dataplatform/documentdelivery
 git commit -m "feat: isolate document deliveries by client"
 ```
 
@@ -506,7 +519,7 @@ git commit -m "feat: isolate document deliveries by client"
 - Modify: `src/main/java/com/example/dataplatform/documentdelivery/domain/entity/DocumentDeliveryJob.java`
 - Modify: `src/main/java/com/example/dataplatform/documentdelivery/mapper/DocumentDeliveryJobMapper.java`
 - Modify: `src/main/resources/mapper/DocumentDeliveryJobMapper.xml`
-- Create: `src/main/resources/db/migration/V5__add_document_delivery_idempotency.sql`
+- Create: `src/main/resources/db/migration/V8__add_document_delivery_idempotency.sql`
 - Create: `src/test/java/com/example/dataplatform/documentdelivery/idempotency/DocumentDeliveryRequestFingerprintTests.java`
 - Modify: `src/test/java/com/example/dataplatform/documentdelivery/service/impl/DocumentDeliveryServiceImplTests.java`
 
@@ -542,7 +555,7 @@ Expected: 指纹组件和幂等查询不存在而失败。
 
 - [ ] **Step 4: 实现唯一约束和竞争处理**
 
-新增 `V5__add_document_delivery_idempotency.sql`，增加：
+新增 `V8__add_document_delivery_idempotency.sql`，增加：
 
 ```sql
 UNIQUE KEY uk_delivery_client_idempotency (client_id, idempotency_key)
@@ -561,7 +574,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryRequestFingerprin
 Expected: 全部通过。
 
 ```powershell
-git add src/main/java/com/example/dataplatform/documentdelivery src/main/resources/db/migration/V5__add_document_delivery_idempotency.sql src/main/resources/mapper/DocumentDeliveryJobMapper.xml src/test/java/com/example/dataplatform/documentdelivery
+git add src/main/java/com/example/dataplatform/documentdelivery src/main/resources/db/migration/V8__add_document_delivery_idempotency.sql src/main/resources/mapper/DocumentDeliveryJobMapper.xml src/test/java/com/example/dataplatform/documentdelivery
 git commit -m "feat: make document delivery creation idempotent"
 ```
 

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.dataplatform.documentdelivery.security.DocumentDeliveryClientMapper">
+    <resultMap id="DocumentDeliveryClientResultMap"
+               type="com.example.dataplatform.documentdelivery.security.DocumentDeliveryClient">
+        <id column="id" property="id"/>
+        <result column="client_id" property="clientId"/>
+        <result column="client_name" property="clientName"/>
+        <result column="api_key_hash" property="apiKeyHash"/>
+        <result column="enabled" property="enabled"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <select id="findByClientId" resultMap="DocumentDeliveryClientResultMap">
+        SELECT id, client_id, client_name, api_key_hash, enabled, created_at, updated_at
+        FROM document_delivery_client
+        WHERE client_id = #{clientId}
+    </select>
+</mapper>

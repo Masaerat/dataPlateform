@@ -125,6 +125,8 @@ X-Api-Key: <高熵随机密钥>
 403 DOCUMENT_DELIVERY_CLIENT_DISABLED
 ```
 
+鉴权过滤器覆盖 `/api/document-deliveries` 及其所有子路径，并兼容 context path 和 Servlet 矩阵参数，不能通过改变 URL 表达形式绕过鉴权。
+
 ### 6.2 客户端表
 
 新增 `document_delivery_client`：
@@ -136,7 +138,6 @@ CREATE TABLE document_delivery_client (
     client_name VARCHAR(128) NOT NULL,
     api_key_hash CHAR(64) NOT NULL,
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    allowed_path_prefix VARCHAR(1024),
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL
 );
@@ -144,7 +145,28 @@ CREATE TABLE document_delivery_client (
 
 本阶段通过数据库或部署脚本维护客户端，不新增管理接口。
 
-### 6.3 任务归属
+### 6.3 客户端路径权限
+
+一个客户端可以访问多个互不相关的钉钉目录。路径权限独立存储，不使用逗号等分隔符拼接：
+
+```sql
+CREATE TABLE document_delivery_client_path (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    client_id VARCHAR(64) NOT NULL,
+    allowed_path_prefix VARCHAR(1024) NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT fk_document_delivery_client_path_client
+        FOREIGN KEY (client_id) REFERENCES document_delivery_client (client_id)
+        ON UPDATE CASCADE ON DELETE CASCADE
+);
+```
+
+按 `client_id` 查询全部 `allowed_path_prefix`。请求路径只要与任意一条权限路径按完整 `/` 路径段匹配，就允许创建任务；没有配置任何路径时默认拒绝全部路径。`.`、`..` 路径段直接拒绝，不能通过路径回退绕过授权。
+
+V5 迁移先把 `document_delivery_client.allowed_path_prefix` 的非空历史值搬入新表，再删除客户端表旧字段，保证已有客户端权限不丢失。
+
+### 6.4 任务归属
 
 `document_delivery_job` 新增：
 
@@ -161,6 +183,8 @@ WHERE delivery_id = ? AND client_id = ?
 ```
 
 没有归属权限时统一返回 `404 DOCUMENT_DELIVERY_NOT_FOUND`，避免泄露其他系统的任务是否存在。
+
+V4 将改造前的历史任务归属为 `legacy`。V6 创建同名停用客户端并为任务表增加客户端外键，V7 无条件把可能已存在的同名客户端重置为系统保留、停用且无有效密钥的状态。该客户端不能通过接口鉴权，只用于保持历史任务归属完整。删除客户端时使用 `RESTRICT` 保留任务审计记录。
 
 ## 7. 幂等创建
 

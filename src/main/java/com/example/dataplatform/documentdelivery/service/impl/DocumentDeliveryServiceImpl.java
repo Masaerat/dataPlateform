@@ -20,6 +20,8 @@ import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackage
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryJobResponse;
 import com.example.dataplatform.documentdelivery.mapper.DocumentDeliveryJobMapper;
+import com.example.dataplatform.documentdelivery.security.ClientRequestContext;
+import com.example.dataplatform.documentdelivery.security.DocumentDeliveryClientPathMapper;
 import com.example.dataplatform.documentdelivery.service.DocumentDeliveryService;
 import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
 import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
@@ -31,6 +33,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -56,6 +59,8 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
     private final DocumentPackageService packageService;
     private final Executor executor;
     private final DingtalkExportProperties properties;
+    private final ClientRequestContext clientContext;
+    private final DocumentDeliveryClientPathMapper clientPathMapper;
 
     /**
      * 创建 DocumentDeliveryServiceImpl 实例并注入所需依赖。
@@ -66,7 +71,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
                                        DingtalkExportDocumentMapper exportDocumentMapper,
                                        DocumentPackageService packageService,
                                        @Qualifier("documentDeliveryExecutor") Executor executor,
-                                       DingtalkExportProperties properties) {
+                                       DingtalkExportProperties properties,
+                                       ClientRequestContext clientContext,
+                                       DocumentDeliveryClientPathMapper clientPathMapper) {
         this.deliveryJobMapper = deliveryJobMapper;
         this.pathResolveService = pathResolveService;
         this.exportService = exportService;
@@ -74,6 +81,8 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         this.packageService = packageService;
         this.executor = executor;
         this.properties = properties;
+        this.clientContext = clientContext;
+        this.clientPathMapper = clientPathMapper;
     }
 
     /**
@@ -81,6 +90,10 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
      */
     @Override
     public DocumentDeliveryCreateResponse create(DocumentDeliveryCreateRequest request) {
+        String clientId = clientContext.requireClientId();
+        validateAllowedPath(
+                request.getPath(),
+                clientPathMapper.findAllowedPathPrefixesByClientId(clientId));
         DocumentRefreshPolicy refreshPolicy = request.getRefreshPolicy() == null
                 ? DocumentRefreshPolicy.REFRESH_IF_STALE
                 : request.getRefreshPolicy();
@@ -91,6 +104,7 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         LocalDateTime now = LocalDateTime.now();
         DocumentDeliveryJob job = new DocumentDeliveryJob();
         job.setDeliveryId(newDeliveryId());
+        job.setClientId(clientId);
         job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
         job.setSourcePath(request.getPath());
         job.setIncludeSubfolders(request.getIncludeSubfolders() == null || request.getIncludeSubfolders());
@@ -286,11 +300,46 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
      * 查询文档交付任务，不存在时抛出业务异常。
      */
     private DocumentDeliveryJob requireJob(String deliveryId) {
-        DocumentDeliveryJob job = deliveryJobMapper.findByDeliveryId(deliveryId);
+        String clientId = clientContext.requireClientId();
+        DocumentDeliveryJob job = deliveryJobMapper.findByDeliveryIdAndClientId(deliveryId, clientId);
         if (job == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "Document delivery job not found: " + deliveryId);
+            throw new BusinessException(
+                    ErrorCode.DOCUMENT_DELIVERY_NOT_FOUND,
+                    "Document delivery job not found: " + deliveryId);
         }
         return job;
+    }
+
+    private void validateAllowedPath(String requestedPath, List<String> allowedPathPrefixes) {
+        List<String> requestedSegments = normalizedSegments(requestedPath);
+        List<List<String>> allowedPaths = allowedPathPrefixes == null
+                ? List.of()
+                : allowedPathPrefixes.stream().map(this::normalizedSegments).toList();
+        boolean allowed = allowedPaths.stream()
+                .filter(allowedSegments -> !allowedSegments.isEmpty())
+                .anyMatch(allowedSegments -> requestedSegments.size() >= allowedSegments.size()
+                        && requestedSegments.subList(0, allowedSegments.size()).equals(allowedSegments));
+        if (!allowed) {
+            throw new BusinessException(
+                    ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN,
+                    "当前客户端无权访问该文档路径。");
+        }
+    }
+
+    private List<String> normalizedSegments(String path) {
+        if (path == null) {
+            return List.of();
+        }
+        List<String> segments = Arrays.stream(path.replace('\\', '/').split("/"))
+                .map(String::trim)
+                .filter(segment -> !segment.isEmpty())
+                .toList();
+        if (segments.stream().anyMatch(segment -> segment.equals(".") || segment.equals(".."))) {
+            throw new BusinessException(
+                    ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN,
+                    "当前客户端无权访问该文档路径。");
+        }
+        return segments;
     }
 
     /**

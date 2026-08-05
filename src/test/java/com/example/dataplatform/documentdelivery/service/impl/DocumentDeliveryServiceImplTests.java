@@ -19,10 +19,14 @@ import com.example.dataplatform.documentdelivery.domain.enums.DocumentSourceType
 import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackageResult;
 import com.example.dataplatform.documentdelivery.domain.vo.DocumentDeliveryCreateResponse;
 import com.example.dataplatform.documentdelivery.mapper.DocumentDeliveryJobMapper;
+import com.example.dataplatform.documentdelivery.security.ClientRequestContext;
+import com.example.dataplatform.documentdelivery.security.DocumentDeliveryClientPathMapper;
 import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
 import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -46,6 +50,8 @@ class DocumentDeliveryServiceImplTests {
     private final DingtalkMarkdownExportService exportService = mock(DingtalkMarkdownExportService.class);
     private final DingtalkExportDocumentMapper exportDocumentMapper = mock(DingtalkExportDocumentMapper.class);
     private final DocumentPackageService packageService = mock(DocumentPackageService.class);
+    private final ClientRequestContext clientContext = mock(ClientRequestContext.class);
+    private final DocumentDeliveryClientPathMapper clientPathMapper = mock(DocumentDeliveryClientPathMapper.class);
     private final DingtalkExportProperties properties = new DingtalkExportProperties();
     private final Executor directExecutor = Runnable::run;
     private final DocumentDeliveryServiceImpl service = new DocumentDeliveryServiceImpl(
@@ -55,8 +61,15 @@ class DocumentDeliveryServiceImplTests {
             exportDocumentMapper,
             packageService,
             directExecutor,
-            properties
+            properties,
+            clientContext,
+            clientPathMapper
     );
+
+    DocumentDeliveryServiceImplTests() {
+        when(clientContext.requireClientId()).thenReturn("system-a");
+        when(clientPathMapper.findAllowedPathPrefixesByClientId("system-a")).thenReturn(List.of("知识库"));
+    }
 
     @Test
     void createsDeliveryJobAndRunsWorkflowToSuccess() {
@@ -98,8 +111,9 @@ class DocumentDeliveryServiceImplTests {
         DocumentDeliveryCreateResponse response = service.create(request);
 
         assertThat(response.getDeliveryId()).startsWith("del_");
-        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryId(response.getDeliveryId());
+        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryIdAndClientId(response.getDeliveryId(), "system-a");
         assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.SUCCESS);
+        assertThat(saved.getClientId()).isEqualTo("system-a");
         assertThat(saved.getExportJobId()).isEqualTo("exp_001");
         assertThat(saved.getPackageSizeBytes()).isEqualTo(1024L);
         assertThat(saved.getTotalDocs()).isEqualTo(2);
@@ -157,7 +171,7 @@ class DocumentDeliveryServiceImplTests {
 
         DocumentDeliveryCreateResponse response = service.create(request);
 
-        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryId(response.getDeliveryId());
+        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryIdAndClientId(response.getDeliveryId(), "system-a");
         assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
         assertThat(saved.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_NOT_FOUND.name());
         assertThat(saved.getErrorMessage()).contains("Node not found");
@@ -190,7 +204,9 @@ class DocumentDeliveryServiceImplTests {
                 exportDocumentMapper,
                 packageService,
                 rejectingExecutor,
-                properties
+                properties,
+                clientContext,
+                clientPathMapper
         );
         DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
         request.setPath("知识库/目录A");
@@ -208,10 +224,101 @@ class DocumentDeliveryServiceImplTests {
         verifyNoInteractions(pathResolveService, exportService, packageService);
     }
 
+    @Test
+    void allowsExactPathPrefixAndDescendants() {
+        when(clientPathMapper.findAllowedPathPrefixesByClientId("system-a"))
+                .thenReturn(List.of("知识库A/研发部", "知识库B/产品部"));
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+
+        DocumentDeliveryCreateRequest exact = request("知识库A/研发部");
+        DocumentDeliveryCreateRequest descendant = request("知识库A/研发部/项目一");
+        DocumentDeliveryCreateRequest secondPrefix = request("知识库B/产品部/项目二");
+
+        DocumentDeliveryCreateResponse exactResponse = queuedService.create(exact);
+        DocumentDeliveryCreateResponse descendantResponse = queuedService.create(descendant);
+        DocumentDeliveryCreateResponse secondPrefixResponse = queuedService.create(secondPrefix);
+
+        assertThat(deliveryJobMapper.findByDeliveryIdAndClientId(exactResponse.getDeliveryId(), "system-a")).isNotNull();
+        assertThat(deliveryJobMapper.findByDeliveryIdAndClientId(descendantResponse.getDeliveryId(), "system-a")).isNotNull();
+        assertThat(deliveryJobMapper.findByDeliveryIdAndClientId(secondPrefixResponse.getDeliveryId(), "system-a"))
+                .isNotNull();
+    }
+
+    @Test
+    void rejectsPathsOutsideCompleteAllowedPrefixSegments() {
+        when(clientPathMapper.findAllowedPathPrefixesByClientId("system-a"))
+                .thenReturn(List.of("知识库A/研发部", "知识库B/产品部"));
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+
+        assertThatThrownBy(() -> queuedService.create(request("知识库A/财务部")))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
+        assertThatThrownBy(() -> queuedService.create(request("知识库A/研发部2")))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
+        assertThatThrownBy(() -> queuedService.create(request("知识库B/研发部")))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
+        assertThatThrownBy(() -> queuedService.create(request("知识库A/研发部/../财务部")))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
+        assertThat(deliveryJobMapper.isEmpty()).isTrue();
+    }
+
+    @Test
+    void rejectsEveryPathWhenClientHasNoPathPermissions() {
+        when(clientPathMapper.findAllowedPathPrefixesByClientId("system-a")).thenReturn(List.of());
+        DocumentDeliveryServiceImpl queuedService = serviceWithExecutor(command -> {
+        });
+
+        assertThatThrownBy(() -> queuedService.create(request("知识库A/研发部")))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_PATH_FORBIDDEN));
+        assertThat(deliveryJobMapper.isEmpty()).isTrue();
+    }
+
+    @Test
+    void hidesOtherClientsJobFromQueryAndDownload(@TempDir Path tempDir) throws Exception {
+        Path packagePath = Files.write(tempDir.resolve("del-owned.zip"), new byte[]{1, 2, 3});
+        DocumentDeliveryJob job = newJob("del-owned", DocumentDeliveryStatus.SUCCESS);
+        job.setClientId("system-a");
+        job.setPackagePath(packagePath.toString());
+        job.setPackageSizeBytes(3L);
+        deliveryJobMapper.insert(job);
+        when(clientContext.requireClientId()).thenReturn("system-b");
+
+        assertThatThrownBy(() -> service.get("del-owned"))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_NOT_FOUND));
+        assertThatThrownBy(() -> service.download("del-owned"))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_NOT_FOUND));
+
+        when(clientContext.requireClientId()).thenReturn("system-a");
+        assertThat(service.get("del-owned").getDeliveryId()).isEqualTo("del-owned");
+        assertThat(service.download("del-owned").path()).isEqualTo(packagePath);
+    }
+
+    private DocumentDeliveryServiceImpl serviceWithExecutor(Executor executor) {
+        return new DocumentDeliveryServiceImpl(
+                deliveryJobMapper, pathResolveService, exportService, exportDocumentMapper,
+                packageService, executor, properties, clientContext, clientPathMapper);
+    }
+
+    private DocumentDeliveryCreateRequest request(String path) {
+        DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
+        request.setPath(path);
+        request.setRefreshPolicy(DocumentRefreshPolicy.REFRESH_IF_STALE);
+        return request;
+    }
+
     private DocumentDeliveryJob newJob(String deliveryId, DocumentDeliveryStatus status) {
         LocalDateTime now = LocalDateTime.now();
         DocumentDeliveryJob job = new DocumentDeliveryJob();
         job.setDeliveryId(deliveryId);
+        job.setClientId("system-a");
         job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
         job.setSourcePath("知识库/目录A");
         job.setIncludeSubfolders(true);
@@ -240,8 +347,9 @@ class DocumentDeliveryServiceImplTests {
         }
 
         @Override
-        public DocumentDeliveryJob findByDeliveryId(String deliveryId) {
-            return jobs.get(deliveryId);
+        public DocumentDeliveryJob findByDeliveryIdAndClientId(String deliveryId, String clientId) {
+            DocumentDeliveryJob job = jobs.get(deliveryId);
+            return job != null && clientId.equals(job.getClientId()) ? job : null;
         }
 
         @Override

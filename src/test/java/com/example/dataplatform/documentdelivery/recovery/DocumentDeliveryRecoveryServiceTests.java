@@ -10,6 +10,7 @@ import com.example.dataplatform.documentdelivery.mapper.DocumentDeliveryJobMappe
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.boot.test.autoconfigure.MybatisTest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.LocalDateTime;
 
@@ -22,10 +23,13 @@ import static org.mockito.Mockito.verify;
 class DocumentDeliveryRecoveryServiceTests {
     @Autowired
     private DocumentDeliveryJobMapper mapper;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     void failsOnlyStaleNonTerminalJobsAfterApplicationRestart() {
         LocalDateTime oldTime = LocalDateTime.parse("2026-08-04T10:00:00");
+        insertClient(oldTime);
         mapper.insert(job("del-pending", DocumentDeliveryStatus.PENDING, oldTime));
         mapper.insert(job("del-resolving", DocumentDeliveryStatus.RESOLVING, oldTime));
         mapper.insert(job("del-exporting", DocumentDeliveryStatus.EXPORTING, oldTime));
@@ -44,11 +48,11 @@ class DocumentDeliveryRecoveryServiceTests {
         assertInterrupted("del-resolving");
         assertInterrupted("del-exporting");
         assertInterrupted("del-packaging");
-        assertThat(mapper.findByDeliveryId("del-success").getStatus())
+        assertThat(mapper.findByDeliveryIdAndClientId("del-success", "system-a").getStatus())
                 .isEqualTo(DocumentDeliveryStatus.SUCCESS);
-        assertThat(mapper.findByDeliveryId("del-fresh").getStatus())
+        assertThat(mapper.findByDeliveryIdAndClientId("del-fresh", "system-a").getStatus())
                 .isEqualTo(DocumentDeliveryStatus.PENDING);
-        assertThat(mapper.findByDeliveryId("del-at-cutoff").getStatus())
+        assertThat(mapper.findByDeliveryIdAndClientId("del-at-cutoff", "system-a").getStatus())
                 .isEqualTo(DocumentDeliveryStatus.PENDING);
     }
 
@@ -68,7 +72,7 @@ class DocumentDeliveryRecoveryServiceTests {
     }
 
     private void assertInterrupted(String deliveryId) {
-        DocumentDeliveryJob job = mapper.findByDeliveryId(deliveryId);
+        DocumentDeliveryJob job = mapper.findByDeliveryIdAndClientId(deliveryId, "system-a");
         assertThat(job.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
         assertThat(job.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_INTERRUPTED.name());
         assertThat(job.getErrorMessage()).contains("应用重启");
@@ -80,6 +84,7 @@ class DocumentDeliveryRecoveryServiceTests {
                                     LocalDateTime updatedAt) {
         DocumentDeliveryJob job = new DocumentDeliveryJob();
         job.setDeliveryId(deliveryId);
+        job.setClientId("system-a");
         job.setSourceType(DocumentSourceType.DINGTALK_WIKI);
         job.setSourcePath("知识库/目录A");
         job.setIncludeSubfolders(true);
@@ -95,5 +100,14 @@ class DocumentDeliveryRecoveryServiceTests {
             job.setFinishedAt(updatedAt.plusMinutes(1));
         }
         return job;
+    }
+
+    private void insertClient(LocalDateTime now) {
+        jdbcTemplate.update("""
+                        INSERT INTO document_delivery_client (
+                            client_id, client_name, api_key_hash, enabled, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                "system-a", "系统 A", "0".repeat(64), true, now, now);
     }
 }
