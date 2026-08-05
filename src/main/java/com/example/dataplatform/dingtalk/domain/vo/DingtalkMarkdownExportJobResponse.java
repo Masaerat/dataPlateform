@@ -24,5 +24,6 @@ public class DingtalkMarkdownExportJobResponse {
     private Integer runningDocs;
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
+    private String errorCode;
     private String message;
 }

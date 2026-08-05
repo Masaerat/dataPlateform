@@ -58,6 +58,22 @@
           AND idempotency_key = #{idempotencyKey}
     </select>
 
+    <select id="findExpiredSuccessfulJobs" resultMap="DeliveryJobResultMap">
+        SELECT *
+        FROM document_delivery_job
+        WHERE expires_at &lt;= #{now}
+          AND status = 'SUCCESS'
+    </select>
+
+    <update id="expireSuccessfulJob">
+        UPDATE document_delivery_job
+        SET status = 'EXPIRED',
+            updated_at = #{now}
+        WHERE delivery_id = #{deliveryId}
+          AND status = 'SUCCESS'
+          AND expires_at &lt;= #{now}
+    </update>
+
     <update id="update" parameterType="com.example.dataplatform.documentdelivery.domain.entity.DocumentDeliveryJob">
         UPDATE document_delivery_job
         SET source_type = #{sourceType},

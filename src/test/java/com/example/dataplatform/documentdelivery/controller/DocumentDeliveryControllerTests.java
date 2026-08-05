@@ -194,6 +194,16 @@ class DocumentDeliveryControllerTests {
     }
 
     @Test
+    void returnsGoneWhenDeliveryPackageHasExpired() throws Exception {
+        when(deliveryService.download("del_expired"))
+                .thenThrow(new BusinessException(ErrorCode.DOCUMENT_DELIVERY_EXPIRED, "交付包已过期"));
+
+        mockMvc.perform(get("/api/document-deliveries/del_expired/download"))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.error.code").value("DOCUMENT_DELIVERY_EXPIRED"));
+    }
+
+    @Test
     void returnsParamErrorWhenRefreshPolicyIsBlank() throws Exception {
         mockMvc.perform(post("/api/document-deliveries")
                         .header("Idempotency-Key", "request-invalid-policy")

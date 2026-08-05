@@ -1,5 +1,8 @@
 package com.example.dataplatform.dingtalk.service.impl;
 
+import com.example.dataplatform.common.exception.BusinessException;
+import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.config.DocumentDeliveryProperties;
 import com.example.dataplatform.dingtalk.client.DingtalkClient;
 import com.example.dataplatform.dingtalk.client.response.DingtalkNode;
 import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
@@ -17,12 +20,14 @@ import java.util.List;
 @Service
 public class DingtalkDocumentCollector {
     private final DingtalkClient dingtalkClient;
+    private final DocumentDeliveryProperties properties;
 
     /**
      * 创建 DingtalkDocumentCollector 实例并注入所需依赖。
      */
-    public DingtalkDocumentCollector(DingtalkClient dingtalkClient) {
+    public DingtalkDocumentCollector(DingtalkClient dingtalkClient, DocumentDeliveryProperties properties) {
         this.dingtalkClient = dingtalkClient;
+        this.properties = properties;
     }
 
     
@@ -60,6 +65,10 @@ public class DingtalkDocumentCollector {
                             node.remoteUpdatedAt(),
                             node.remoteVersion()
                     ));
+                    if (documents.size() > properties.getMaxDocumentsPerJob()) {
+                        throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED,
+                                "Document delivery job exceeds the configured document limit");
+                    }
                     log.debug("Collected DingTalk file node, nodeId={}, name={}, sourcePath={}",
                             node.nodeId(), node.name(), nodePath);
                 } else if (node.isFolder() && includeSubfolders) {

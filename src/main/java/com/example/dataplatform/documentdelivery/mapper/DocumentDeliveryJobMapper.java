@@ -5,6 +5,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 文档交付任务表的数据访问接口。
@@ -18,6 +19,10 @@ public interface DocumentDeliveryJobMapper {
 
     DocumentDeliveryJob findByClientIdAndIdempotencyKey(@Param("clientId") String clientId,
                                                         @Param("idempotencyKey") String idempotencyKey);
+
+    List<DocumentDeliveryJob> findExpiredSuccessfulJobs(@Param("now") LocalDateTime now);
+
+    int expireSuccessfulJob(@Param("deliveryId") String deliveryId, @Param("now") LocalDateTime now);
 
     int update(DocumentDeliveryJob job);
 

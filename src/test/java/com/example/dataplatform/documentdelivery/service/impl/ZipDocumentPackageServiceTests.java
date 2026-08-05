@@ -2,6 +2,7 @@ package com.example.dataplatform.documentdelivery.service.impl;
 
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.config.DocumentDeliveryProperties;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackageResult;
 import org.junit.jupiter.api.Test;
@@ -169,6 +170,24 @@ class ZipDocumentPackageServiceTests {
 
         assertThat(result.packagePath()).exists();
         assertThat(tempDir.resolve(".packages/del_zip_atomic.zip.part")).doesNotExist();
+    }
+
+    @Test
+    void rejectsOversizedPackageAndDeletesPartFile() throws IOException {
+        DocumentDeliveryProperties properties = new DocumentDeliveryProperties();
+        properties.setMaxPackageSizeBytes(1L);
+        ZipDocumentPackageService limitedService = new ZipDocumentPackageService(properties);
+        Path documentRoot = Files.createDirectories(tempDir.resolve("oversized"));
+        Files.writeString(documentRoot.resolve("README.md"), "package exceeds one byte");
+        DingtalkExportDocument document = document("uuid-oversized", "Oversized", "[\"Oversized\"]",
+                documentRoot.toString(), null, null);
+
+        assertThatThrownBy(() -> limitedService.packageExport(
+                "del_zip_oversized", tempDir.toString(), List.of(document), List.of()))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED));
+        assertThat(tempDir.resolve(".packages/del_zip_oversized.zip.part")).doesNotExist();
+        assertThat(tempDir.resolve(".packages/del_zip_oversized.zip")).doesNotExist();
     }
 
     private String readEntry(ZipFile zipFile, String entryName) throws IOException {

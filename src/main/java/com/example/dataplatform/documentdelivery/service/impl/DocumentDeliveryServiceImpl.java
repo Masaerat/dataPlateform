@@ -2,6 +2,7 @@ package com.example.dataplatform.documentdelivery.service.impl;
 
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.config.DocumentDeliveryProperties;
 import com.example.dataplatform.config.DingtalkExportProperties;
 import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
@@ -28,6 +29,7 @@ import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
 import com.example.dataplatform.documentdelivery.service.DocumentPathResolveService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -69,6 +71,7 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
     private final ClientRequestContext clientContext;
     private final DocumentDeliveryClientPathMapper clientPathMapper;
     private final DocumentDeliveryRequestFingerprint requestFingerprint;
+    private final DocumentDeliveryProperties documentDeliveryProperties;
 
     /**
      * 创建 DocumentDeliveryServiceImpl 实例并注入所需依赖。
@@ -83,6 +86,22 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
                                        ClientRequestContext clientContext,
                                        DocumentDeliveryClientPathMapper clientPathMapper,
                                        DocumentDeliveryRequestFingerprint requestFingerprint) {
+        this(deliveryJobMapper, pathResolveService, exportService, exportDocumentMapper, packageService, executor,
+                properties, clientContext, clientPathMapper, requestFingerprint, new DocumentDeliveryProperties());
+    }
+
+    @Autowired
+    public DocumentDeliveryServiceImpl(DocumentDeliveryJobMapper deliveryJobMapper,
+                                       DocumentPathResolveService pathResolveService,
+                                       DingtalkMarkdownExportService exportService,
+                                       DingtalkExportDocumentMapper exportDocumentMapper,
+                                       DocumentPackageService packageService,
+                                       @Qualifier("documentDeliveryExecutor") Executor executor,
+                                       DingtalkExportProperties properties,
+                                       ClientRequestContext clientContext,
+                                       DocumentDeliveryClientPathMapper clientPathMapper,
+                                       DocumentDeliveryRequestFingerprint requestFingerprint,
+                                       DocumentDeliveryProperties documentDeliveryProperties) {
         this.deliveryJobMapper = deliveryJobMapper;
         this.pathResolveService = pathResolveService;
         this.exportService = exportService;
@@ -93,6 +112,7 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
         this.clientContext = clientContext;
         this.clientPathMapper = clientPathMapper;
         this.requestFingerprint = requestFingerprint;
+        this.documentDeliveryProperties = documentDeliveryProperties;
     }
 
     /**
@@ -171,6 +191,9 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
     @Override
     public DocumentDeliveryDownload download(String deliveryId) {
         DocumentDeliveryJob job = requireJob(deliveryId);
+        if (job.getExpiresAt() != null && !job.getExpiresAt().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_EXPIRED, "文档交付包已过期。");
+        }
         if (job.getStatus() != DocumentDeliveryStatus.SUCCESS) {
             throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_NOT_READY, "文档交付包尚未准备完成。");
         }
@@ -200,6 +223,11 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
 
             DingtalkMarkdownExportJobResponse exportJob = waitForExport(exportResponse.getJobId());
             job.setTotalDocs(valueOrZero(exportJob.getTotalDocs()));
+            if (exportJob.getStatus() == DingtalkExportJobStatus.FAILED
+                    && ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED.name().equals(exportJob.getErrorCode())) {
+                fail(job, ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED, exportJob.getMessage());
+                return;
+            }
 
             List<DingtalkExportDocument> packageableDocuments =
                     exportDocumentMapper.findByJobIdAndStatuses(exportResponse.getJobId(), PACKAGEABLE_STATUSES);
@@ -224,8 +252,10 @@ public class DocumentDeliveryServiceImpl implements DocumentDeliveryService {
             job.setFailedDocs(packageResult.failedDocs());
             job.setStatus(DocumentDeliveryStatus.SUCCESS);
             job.setMessage(successMessage(packageResult));
-            job.setFinishedAt(LocalDateTime.now());
-            job.setUpdatedAt(LocalDateTime.now());
+            LocalDateTime finishedAt = LocalDateTime.now();
+            job.setFinishedAt(finishedAt);
+            job.setExpiresAt(finishedAt.plusHours(documentDeliveryProperties.getPackageRetentionHours()));
+            job.setUpdatedAt(finishedAt);
             deliveryJobMapper.update(job);
         } catch (Exception exception) {
             fail(job, exception);

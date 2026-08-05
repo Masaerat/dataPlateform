@@ -14,6 +14,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DocumentDeliveryMigrationTests {
     @Test
+    void migrationAddsStructuredErrorCodeToExportJobs() throws Exception {
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+                "jdbc:h2:mem:dingtalk-export-migration-" + UUID.randomUUID()
+                        + ";DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=false",
+                "sa",
+                "");
+        Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
+
+        try (var connection = dataSource.getConnection();
+             var columns = connection.getMetaData().getColumns(
+                     null, null, "DINGTALK_EXPORT_JOB", "ERROR_CODE")) {
+            assertThat(columns.next()).isTrue();
+            assertThat(columns.getInt("COLUMN_SIZE")).isGreaterThanOrEqualTo(64);
+        }
+    }
+
+    @Test
     void migratesExistingPathAndReservesLegacyOwnershipFromVersionFour() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 "jdbc:h2:mem:document-delivery-migration-" + UUID.randomUUID()

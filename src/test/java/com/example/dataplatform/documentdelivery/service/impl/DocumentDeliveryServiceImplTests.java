@@ -3,6 +3,7 @@ package com.example.dataplatform.documentdelivery.service.impl;
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
 import com.example.dataplatform.config.DingtalkExportProperties;
+import com.example.dataplatform.config.DocumentDeliveryProperties;
 import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
@@ -56,6 +57,7 @@ class DocumentDeliveryServiceImplTests {
     private final ClientRequestContext clientContext = mock(ClientRequestContext.class);
     private final DocumentDeliveryClientPathMapper clientPathMapper = mock(DocumentDeliveryClientPathMapper.class);
     private final DingtalkExportProperties properties = new DingtalkExportProperties();
+    private final DocumentDeliveryProperties documentDeliveryProperties = new DocumentDeliveryProperties();
     private final Executor directExecutor = Runnable::run;
     private final DocumentDeliveryServiceImpl service = new DocumentDeliveryServiceImpl(
             deliveryJobMapper,
@@ -67,7 +69,8 @@ class DocumentDeliveryServiceImplTests {
             properties,
             clientContext,
             clientPathMapper,
-            new DocumentDeliveryRequestFingerprint()
+            new DocumentDeliveryRequestFingerprint(),
+            documentDeliveryProperties
     );
 
     DocumentDeliveryServiceImplTests() {
@@ -137,6 +140,20 @@ class DocumentDeliveryServiceImplTests {
     }
 
     @Test
+    void rejectsDownloadAfterPackageExpires(@TempDir Path tempDir) throws Exception {
+        Path packagePath = Files.write(tempDir.resolve("del_expired.zip"), new byte[]{1, 2, 3});
+        DocumentDeliveryJob job = newJob("del_expired", DocumentDeliveryStatus.SUCCESS);
+        job.setPackagePath(packagePath.toString());
+        job.setPackageSizeBytes(3L);
+        job.setExpiresAt(LocalDateTime.now().minusSeconds(1));
+        deliveryJobMapper.insert(job);
+
+        assertThatThrownBy(() -> service.download("del_expired"))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_EXPIRED));
+    }
+
+    @Test
     void rejectsForceRefreshForFirstVersion() {
         DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
         request.setPath("知识库/目录A");
@@ -182,6 +199,44 @@ class DocumentDeliveryServiceImplTests {
     }
 
     @Test
+    void preservesLimitErrorCodeFromFailedExportJob() {
+        properties.setDeliveryOutputDirectory("E:/exports/dingtalk-delivery");
+        DingtalkMarkdownExportJobResponse exportJob = new DingtalkMarkdownExportJobResponse();
+        exportJob.setJobId("exp_limit");
+        exportJob.setStatus(DingtalkExportJobStatus.FAILED);
+        exportJob.setErrorCode(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED.name());
+        exportJob.setMessage("export failed");
+        when(exportService.create(any(DingtalkMarkdownExportCreateRequest.class)))
+                .thenReturn(new DingtalkMarkdownExportCreateResponse("exp_limit", DingtalkExportJobStatus.PENDING));
+        when(exportService.get("exp_limit")).thenReturn(exportJob);
+
+        DocumentDeliveryCreateResponse response = service.create("limit-001", request("知识库/目录A"));
+
+        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryIdAndClientId(response.getDeliveryId(), "system-a");
+        assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
+        assertThat(saved.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED.name());
+        verifyNoInteractions(exportDocumentMapper, packageService);
+    }
+
+    @Test
+    void keepsGenericErrorCodeForFailedExportJobWithoutStructuredErrorCode() {
+        properties.setDeliveryOutputDirectory("E:/exports/dingtalk-delivery");
+        DingtalkMarkdownExportJobResponse exportJob = new DingtalkMarkdownExportJobResponse();
+        exportJob.setJobId("exp_generic");
+        exportJob.setStatus(DingtalkExportJobStatus.FAILED);
+        exportJob.setMessage("export failed");
+        when(exportService.create(any(DingtalkMarkdownExportCreateRequest.class)))
+                .thenReturn(new DingtalkMarkdownExportCreateResponse("exp_generic", DingtalkExportJobStatus.PENDING));
+        when(exportService.get("exp_generic")).thenReturn(exportJob);
+
+        DocumentDeliveryCreateResponse response = service.create("generic-001", request("知识库/目录A"));
+
+        DocumentDeliveryJob saved = deliveryJobMapper.findByDeliveryIdAndClientId(response.getDeliveryId(), "system-a");
+        assertThat(saved.getStatus()).isEqualTo(DocumentDeliveryStatus.FAILED);
+        assertThat(saved.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_EXPORT_FAILED.name());
+    }
+
+    @Test
     void returnsStructuredFailureWithoutInternalMetadata() {
         DocumentDeliveryJob job = newJob("del_failed", DocumentDeliveryStatus.FAILED);
         job.setExportJobId("exp_internal");
@@ -211,7 +266,8 @@ class DocumentDeliveryServiceImplTests {
                 properties,
                 clientContext,
                 clientPathMapper,
-                new DocumentDeliveryRequestFingerprint()
+                new DocumentDeliveryRequestFingerprint(),
+                documentDeliveryProperties
         );
         DocumentDeliveryCreateRequest request = new DocumentDeliveryCreateRequest();
         request.setPath("知识库/目录A");
@@ -383,7 +439,7 @@ class DocumentDeliveryServiceImplTests {
         when(mapper.insert(any())).thenThrow(new DuplicateKeyException("duplicate"));
         DocumentDeliveryServiceImpl racingService = new DocumentDeliveryServiceImpl(
                 mapper, pathResolveService, exportService, exportDocumentMapper, packageService,
-                directExecutor, properties, clientContext, clientPathMapper, fingerprint);
+                directExecutor, properties, clientContext, clientPathMapper, fingerprint, documentDeliveryProperties);
 
         DocumentDeliveryCreateResponse response = racingService.create("race-001", request);
 
@@ -396,7 +452,7 @@ class DocumentDeliveryServiceImplTests {
         return new DocumentDeliveryServiceImpl(
                 deliveryJobMapper, pathResolveService, exportService, exportDocumentMapper,
                 packageService, executor, properties, clientContext, clientPathMapper,
-                new DocumentDeliveryRequestFingerprint());
+                new DocumentDeliveryRequestFingerprint(), documentDeliveryProperties);
     }
 
     private DocumentDeliveryCreateRequest request(String path) {
@@ -457,6 +513,26 @@ class DocumentDeliveryServiceImplTests {
                     .filter(job -> idempotencyKey.equals(job.getIdempotencyKey()))
                     .findFirst()
                     .orElse(null);
+        }
+
+        @Override
+        public List<DocumentDeliveryJob> findExpiredSuccessfulJobs(LocalDateTime now) {
+            return jobs.values().stream()
+                    .filter(job -> job.getStatus() == DocumentDeliveryStatus.SUCCESS)
+                    .filter(job -> job.getExpiresAt() != null && !job.getExpiresAt().isAfter(now))
+                    .toList();
+        }
+
+        @Override
+        public int expireSuccessfulJob(String deliveryId, LocalDateTime now) {
+            DocumentDeliveryJob job = jobs.get(deliveryId);
+            if (job == null || job.getStatus() != DocumentDeliveryStatus.SUCCESS
+                    || job.getExpiresAt() == null || job.getExpiresAt().isAfter(now)) {
+                return 0;
+            }
+            job.setStatus(DocumentDeliveryStatus.EXPIRED);
+            job.setUpdatedAt(now);
+            return 1;
         }
 
         @Override

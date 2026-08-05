@@ -54,6 +54,13 @@ dingtalk:
     document-timeout-seconds: ${DINGTALK_DOCUMENT_TIMEOUT_SECONDS:600}
     job-timeout-seconds: ${DINGTALK_JOB_TIMEOUT_SECONDS:7200}
     allowed-download-hosts: ${DINGTALK_ALLOWED_DOWNLOAD_HOSTS:}
-    max-attachment-size-bytes: ${DINGTALK_MAX_ATTACHMENT_SIZE_BYTES:104857600}
+    max-attachment-size-bytes: ${document-delivery.max-attachment-size-bytes}
     temp-directory: ${DINGTALK_TEMP_DIRECTORY:${java.io.tmpdir}/data-platform-dingtalk}
     delivery-output-directory: ${DOCUMENT_DELIVERY_OUTPUT_DIRECTORY:${java.io.tmpdir}/data-platform-document-delivery}
+
+document-delivery:
+  package-retention-hours: ${DOCUMENT_DELIVERY_PACKAGE_RETENTION_HOURS:24}
+  cleanup-interval-minutes: ${DOCUMENT_DELIVERY_CLEANUP_INTERVAL_MINUTES:30}
+  max-documents-per-job: ${DOCUMENT_DELIVERY_MAX_DOCUMENTS_PER_JOB:1000}
+  max-package-size-bytes: ${DOCUMENT_DELIVERY_MAX_PACKAGE_SIZE_BYTES:1073741824}
+  max-attachment-size-bytes: ${DOCUMENT_DELIVERY_MAX_ATTACHMENT_SIZE_BYTES:${DINGTALK_MAX_ATTACHMENT_SIZE_BYTES:104857600}}

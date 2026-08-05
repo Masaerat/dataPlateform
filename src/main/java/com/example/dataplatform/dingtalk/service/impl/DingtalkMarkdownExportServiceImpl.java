@@ -150,6 +150,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         response.setRunningDocs(job.getRunningDocs());
         response.setStartedAt(job.getStartedAt());
         response.setFinishedAt(job.getFinishedAt());
+        response.setErrorCode(job.getErrorCode());
         response.setMessage(job.getMessage());
         return response;
     }
@@ -204,6 +205,9 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             finishJob(job);
         } catch (Exception exception) {
             job.setStatus(DingtalkExportJobStatus.FAILED);
+            job.setErrorCode(exception instanceof BusinessException businessException
+                    ? businessException.getErrorCode().name()
+                    : null);
             job.setMessage(exception.getMessage());
             job.setFinishedAt(LocalDateTime.now());
             job.setUpdatedAt(LocalDateTime.now());

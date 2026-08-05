@@ -673,7 +673,7 @@ git commit -m "fix: secure dingtalk export credentials and downloads"
 
 ---
 
-### Task 8: 增加交付包过期、清理和容量限制
+### Task 8: 增加交付包过期、清理和容量限制（已完成）
 
 **Files:**
 - Create: `src/main/java/com/example/dataplatform/config/DocumentDeliveryProperties.java`
@@ -689,19 +689,21 @@ git commit -m "fix: secure dingtalk export credentials and downloads"
 - Modify: `src/test/java/com/example/dataplatform/documentdelivery/service/impl/ZipDocumentPackageServiceTests.java`
 - Modify: `src/test/java/com/example/dataplatform/dingtalk/service/impl/DingtalkDocumentCollectorTests.java`
 
+补充验收已完成：`DOCUMENT_DELIVERY_EXPIRED` 映射 HTTP 410，应用启用清理调度，且共享文档缓存不属于本任务的清理范围。
+
 **Interfaces:**
 - Consumes: 过期任务、ZIP 路径、staging 根目录、最大文档数和最大 ZIP 字节数。
 - Produces: `int cleanupExpired(LocalDateTime now)`；`DOCUMENT_DELIVERY_LIMIT_EXCEEDED`。
 
-- [ ] **Step 1: 编写过期清理测试**
+- [x] **Step 1: 编写过期清理测试**
 
 插入一个已过期成功任务和一个未过期任务，创建对应 ZIP，执行清理后断言：过期 ZIP 删除且状态变为 `EXPIRED`，未过期 ZIP 和共享文档缓存保持不变。
 
-- [ ] **Step 2: 编写容量限制测试**
+- [x] **Step 2: 编写容量限制测试**
 
 文档收集超过 `maxDocumentsPerJob` 时失败；ZIP 写入超过 `maxPackageSizeBytes` 时删除 `.part` 并返回 `DOCUMENT_DELIVERY_LIMIT_EXCEEDED`。
 
-- [ ] **Step 3: 运行测试并确认失败**
+- [x] **Step 3: 运行测试并确认失败**
 
 Run:
 
@@ -711,7 +713,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=DocumentDeliveryCleanupServiceTes
 
 Expected: 清理服务和容量限制不存在而失败。
 
-- [ ] **Step 4: 实现配置和生命周期**
+- [x] **Step 4: 实现配置和生命周期**
 
 配置默认值严格采用 Spec：保留 24 小时、每 30 分钟清理、单任务最多 1000 篇、ZIP 最多 1 GiB、单附件最多 100 MiB。
 
@@ -723,11 +725,11 @@ job.setExpiresAt(job.getFinishedAt().plusHours(properties.getPackageRetentionHou
 
 下载时先判断 `expiresAt`，过期返回 HTTP 410 和 `DOCUMENT_DELIVERY_EXPIRED`。
 
-- [ ] **Step 5: 实现定时清理**
+- [x] **Step 5: 实现定时清理**
 
 mapper 查询 `expires_at <= now AND status = 'SUCCESS'`。清理服务验证 ZIP 位于交付包根目录后删除文件，再以条件更新把任务改为 `EXPIRED`。同时清理超过阈值的 `.part` 和 `.staging`，不得沿数据库中的任意路径递归删除。
 
-- [ ] **Step 6: 运行测试并提交**
+- [x] **Step 6: 运行测试并提交**
 
 Run:
 

@@ -1,5 +1,7 @@
 package com.example.dataplatform.dingtalk.service.impl;
 
+import com.example.dataplatform.common.exception.BusinessException;
+import com.example.dataplatform.common.exception.ErrorCode;
 import com.example.dataplatform.config.DingtalkExportProperties;
 import com.example.dataplatform.dingtalk.domain.dto.DingtalkMarkdownExportCreateRequest;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkDocumentSyncState;
@@ -338,5 +340,39 @@ class DingtalkMarkdownExportServiceImplTests {
         assertThat(response.getJobId()).isEqualTo("exp_001");
         assertThat(response.getFolderPath()).containsExactly("folder", "child");
         assertThat(response.getExportedDocs()).isEqualTo(2);
+    }
+
+    @Test
+    void createPersistsBusinessErrorCodeAndReturnsItFromFailedJob() {
+        DingtalkMarkdownExportCreateRequest request = new DingtalkMarkdownExportCreateRequest();
+        request.setWikiPath("workspace/folder");
+        request.setOutputDirectory("E:/exports/dingtalk");
+        DingtalkExportProperties properties = new DingtalkExportProperties();
+        properties.setOperatorId("configured-operator");
+        ParsedWikiPath parsed = new ParsedWikiPath("workspace", List.of("folder"));
+        ResolvedWikiFolder folder = new ResolvedWikiFolder("workspace", List.of("folder"), "node-1");
+        AtomicReference<DingtalkExportJob> persistedJob = new AtomicReference<>();
+
+        when(pathParser.parse("workspace/folder")).thenReturn(parsed);
+        doAnswer(invocation -> {
+            persistedJob.set(invocation.getArgument(0));
+            return 1;
+        }).when(jobMapper).insert(any());
+        when(jobMapper.findByJobId(any())).thenAnswer(invocation -> persistedJob.get());
+        when(pathResolver.resolve("configured-operator", parsed)).thenReturn(folder);
+        when(documentCollector.collect("configured-operator", folder, true)).thenThrow(
+                new BusinessException(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED, "too many documents"));
+
+        var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
+                pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
+                sameThreadExecutor, new ObjectMapper(), properties);
+
+        var createResponse = service.create(request);
+        var response = service.get(createResponse.getJobId());
+
+        assertThat(persistedJob.get().getStatus()).isEqualTo(DingtalkExportJobStatus.FAILED);
+        assertThat(persistedJob.get().getErrorCode())
+                .isEqualTo(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED.name());
+        assertThat(response.getErrorCode()).isEqualTo(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED.name());
     }
 }

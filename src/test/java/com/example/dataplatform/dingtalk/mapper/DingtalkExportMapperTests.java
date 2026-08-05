@@ -38,11 +38,21 @@ class DingtalkExportMapperTests {
         job.setFailedDocs(0);
         job.setPendingDocs(0);
         job.setRunningDocs(0);
+        job.setErrorCode("DOCUMENT_DELIVERY_LIMIT_EXCEEDED");
         job.setCreatedAt(now);
         job.setUpdatedAt(now);
 
         assertThat(jobMapper.insert(job)).isEqualTo(1);
-        assertThat(jobMapper.findByJobId("exp_mapper_001").getStatus()).isEqualTo(DingtalkExportJobStatus.PENDING);
+        DingtalkExportJob persistedJob = jobMapper.findByJobId("exp_mapper_001");
+        assertThat(persistedJob.getStatus()).isEqualTo(DingtalkExportJobStatus.PENDING);
+        assertThat(persistedJob.getErrorCode()).isEqualTo("DOCUMENT_DELIVERY_LIMIT_EXCEEDED");
+
+        persistedJob.setStatus(DingtalkExportJobStatus.FAILED);
+        persistedJob.setErrorCode("DOCUMENT_DELIVERY_EXPORT_FAILED");
+        persistedJob.setUpdatedAt(now.plusSeconds(1));
+        assertThat(jobMapper.updateStatusAndCounts(persistedJob)).isEqualTo(1);
+        assertThat(jobMapper.findByJobId("exp_mapper_001").getErrorCode())
+                .isEqualTo("DOCUMENT_DELIVERY_EXPORT_FAILED");
 
         DingtalkExportDocument document = new DingtalkExportDocument();
         document.setJobId("exp_mapper_001");

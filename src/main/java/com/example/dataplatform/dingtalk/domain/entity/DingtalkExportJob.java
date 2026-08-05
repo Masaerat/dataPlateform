@@ -24,6 +24,7 @@ public class DingtalkExportJob {
     private Integer failedDocs;
     private Integer pendingDocs;
     private Integer runningDocs;
+    private String errorCode;
     private String message;
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;

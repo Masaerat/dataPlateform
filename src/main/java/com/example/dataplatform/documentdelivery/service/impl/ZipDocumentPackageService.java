@@ -2,14 +2,18 @@ package com.example.dataplatform.documentdelivery.service.impl;
 
 import com.example.dataplatform.common.exception.BusinessException;
 import com.example.dataplatform.common.exception.ErrorCode;
+import com.example.dataplatform.config.DocumentDeliveryProperties;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.documentdelivery.domain.internal.DocumentPackageResult;
 import com.example.dataplatform.documentdelivery.service.DocumentPackageService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,20 +36,31 @@ public class ZipDocumentPackageService implements DocumentPackageService {
 
     private final ObjectMapper objectMapper;
     private final SafeZipEntryNamePolicy entryNamePolicy;
+    private final DocumentDeliveryProperties properties;
 
     /**
      * 创建 ZipDocumentPackageService 实例并注入所需依赖。
      */
     public ZipDocumentPackageService() {
-        this(new ObjectMapper());
+        this(new ObjectMapper(), new DocumentDeliveryProperties());
     }
 
     /**
      * 创建 ZipDocumentPackageService 实例并注入所需依赖。
      */
     public ZipDocumentPackageService(ObjectMapper objectMapper) {
+        this(objectMapper, new DocumentDeliveryProperties());
+    }
+
+    public ZipDocumentPackageService(DocumentDeliveryProperties properties) {
+        this(new ObjectMapper(), properties);
+    }
+
+    @Autowired
+    public ZipDocumentPackageService(ObjectMapper objectMapper, DocumentDeliveryProperties properties) {
         this.objectMapper = objectMapper;
         this.entryNamePolicy = new SafeZipEntryNamePolicy(objectMapper);
+        this.properties = properties;
     }
 
     /**
@@ -69,6 +84,10 @@ public class ZipDocumentPackageService implements DocumentPackageService {
             }
             publish(partPath, packagePath);
             return new DocumentPackageResult(packagePath, Files.size(packagePath), packagedDocs, failedDocuments.size());
+        } catch (PackageLimitExceededException exception) {
+            deletePartFile(partPath);
+            throw new BusinessException(ErrorCode.DOCUMENT_DELIVERY_LIMIT_EXCEEDED,
+                    "Document delivery package exceeds the configured size limit");
         } catch (BusinessException exception) {
             deletePartFile(partPath);
             throw exception;
@@ -95,7 +114,9 @@ public class ZipDocumentPackageService implements DocumentPackageService {
         if (!failedDocuments.isEmpty()) {
             usedEntryNames.add("_failed-documents.json");
         }
-        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(packagePath))) {
+        try (OutputStream output = new LimitedOutputStream(Files.newOutputStream(packagePath),
+                properties.getMaxPackageSizeBytes());
+             ZipOutputStream zip = new ZipOutputStream(output)) {
             for (DingtalkExportDocument document : packageableDocuments) {
                 if (document.getLocalPath() == null || document.getLocalPath().isBlank()) {
                     continue;
@@ -201,6 +222,42 @@ public class ZipDocumentPackageService implements DocumentPackageService {
             Files.deleteIfExists(partPath);
         } catch (IOException ignored) {
             // 保留原始打包异常，残留临时文件由生命周期清理任务兜底。
+        }
+    }
+
+    private static class PackageLimitExceededException extends IOException {
+        private PackageLimitExceededException(long maxPackageSizeBytes) {
+            super("Document delivery package exceeds " + maxPackageSizeBytes + " bytes");
+        }
+    }
+
+    private static class LimitedOutputStream extends FilterOutputStream {
+        private final long maxPackageSizeBytes;
+        private long written;
+
+        private LimitedOutputStream(OutputStream output, long maxPackageSizeBytes) {
+            super(output);
+            this.maxPackageSizeBytes = maxPackageSizeBytes;
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            ensureCapacity(1);
+            out.write(value);
+            written++;
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            ensureCapacity(length);
+            out.write(bytes, offset, length);
+            written += length;
+        }
+
+        private void ensureCapacity(int length) throws PackageLimitExceededException {
+            if (maxPackageSizeBytes < 0 || written > maxPackageSizeBytes - length) {
+                throw new PackageLimitExceededException(maxPackageSizeBytes);
+            }
         }
     }
 
