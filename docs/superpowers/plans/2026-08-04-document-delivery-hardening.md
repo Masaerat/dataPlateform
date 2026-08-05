@@ -611,15 +611,15 @@ git commit -m "feat: make document delivery creation idempotent"
 - Consumes: 候选 HTTPS URI、允许主机集合、DNS 解析结果和附件大小。
 - Produces: `URI validate(URI candidate)`；不安全链接只保留原链接并产生 warning。
 
-- [ ] **Step 1: 编写 URL 安全测试**
+- [x] **Step 1: 编写 URL 安全测试**
 
 覆盖 `http`、localhost、`127.0.0.1`、`169.254.169.254`、RFC1918 私网、非允许主机、允许 HTTPS 主机和重定向到私网七类场景。
 
-- [ ] **Step 2: 编写超大附件测试**
+- [x] **Step 2: 编写超大附件测试**
 
 模拟响应 `Content-Length` 超过配置值和流式读取超过配置值，均断言停止下载并返回安全 warning。
 
-- [ ] **Step 3: 运行测试并确认失败**
+- [x] **Step 3: 运行测试并确认失败**
 
 Run:
 
@@ -629,7 +629,7 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=SafeRemoteDownloadPolicyTests,Din
 
 Expected: 当前实现允许任意 HTTP(S) 地址或不限制响应大小而失败。
 
-- [ ] **Step 4: 实现允许列表和每跳校验**
+- [x] **Step 4: 实现允许列表和每跳校验**
 
 新增配置：
 
@@ -642,7 +642,7 @@ dingtalk:
 
 默认空列表表示不下载普通外部链接。钉钉 API 返回的下载地址也必须匹配部署时配置的真实下载域名。重定向由代码手动跟随，最多 5 跳，每一跳重新校验。
 
-- [ ] **Step 5: 将凭证改为环境注入**
+- [x] **Step 5: 将凭证改为环境注入**
 
 `application.yml` 只保留：
 
@@ -654,7 +654,7 @@ operator-id: ${DINGTALK_OPERATOR_ID:}
 
 在模块启动校验中拒绝空值。实际已经进入版本库的钉钉凭证由管理员在钉钉开放平台撤销并轮换；新值只进入部署密钥系统，不写入 Git。
 
-- [ ] **Step 6: 运行测试并提交**
+- [x] **Step 6: 运行测试并提交**
 
 Run:
 
@@ -663,6 +663,8 @@ E:\Maven\apache-maven-3.8.6\bin\mvn.cmd -Dtest=SafeRemoteDownloadPolicyTests,Din
 ```
 
 Expected: 全部通过。
+
+复审补充验证：实际连接使用安全策略返回的 DNS 地址；响应头后中途停流会触发读取超时；超限后立即中断连接且不排空剩余响应体；网页域名、版本号路径和服务端页面后缀不会被误判为附件；非正数附件上限在启动时拒绝。
 
 ```powershell
 git add src/main/resources/application.yml src/main/java/com/example/dataplatform/config/DingtalkExportProperties.java src/main/java/com/example/dataplatform/dingtalk src/test/java/com/example/dataplatform/dingtalk docs/dev/dingtalk-export-module.md

@@ -15,7 +15,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.driver-class-name=org.h2.Driver",
         "spring.datasource.username=sa",
         "spring.datasource.password=",
-        "spring.flyway.enabled=true"
+        "spring.flyway.enabled=true",
+        "dingtalk.export.app-key=test-app-key",
+        "dingtalk.export.app-secret=test-app-secret"
 })
 @AutoConfigureMockMvc
 class OpenApiDocumentationTests {

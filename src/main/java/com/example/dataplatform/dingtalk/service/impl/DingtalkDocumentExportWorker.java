@@ -46,6 +46,11 @@ public class DingtalkDocumentExportWorker {
     private static final Pattern DINGTALK_NODE_PATH = Pattern.compile("/i/nodes/([^/?#]+)");
     private static final Pattern EXPORT_FORMAT_HINT = Pattern.compile("can only be exported as ([a-zA-Z0-9]+)");
     private static final Set<String> UNSUPPORTED_TOP_LEVEL_EXTENSIONS = Set.of(".able", ".amind", ".dlink");
+    private static final Set<String> DOWNLOADABLE_ATTACHMENT_EXTENSIONS = Set.of(
+            ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx",
+            ".txt", ".rtf", ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2",
+            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff",
+            ".mp3", ".wav", ".m4a", ".mp4", ".mov", ".avi", ".mkv");
 
     private final DingtalkClient dingtalkClient;
     private final LocalExportWriter writer;
@@ -657,7 +662,7 @@ public class DingtalkDocumentExportWorker {
         }
         String fileName = attachmentFileName(label, href);
         String extension = extensionOf(fileName);
-        return extension != null && !Set.of(".md", ".markdown", ".html", ".htm").contains(extension);
+        return extension != null && DOWNLOADABLE_ATTACHMENT_EXTENSIONS.contains(extension);
     }
 
     /**
@@ -739,7 +744,8 @@ public class DingtalkDocumentExportWorker {
         if (dotIndex <= 0 || dotIndex == fileName.length() - 1) {
             return null;
         }
-        return fileName.substring(dotIndex).toLowerCase(Locale.ROOT);
+        String extension = fileName.substring(dotIndex).toLowerCase(Locale.ROOT);
+        return extension.matches("\\.[a-z0-9]{1,10}") ? extension : null;
     }
 
     /**

@@ -330,6 +330,30 @@ class DingtalkDocumentExportWorkerTests {
     }
 
     @Test
+    void keepsOrdinaryWebUrlWithoutDownloadingItAsAttachment() throws Exception {
+        DingtalkExportDocument document = newDocument();
+        OrdinaryWebLinkClient client = new OrdinaryWebLinkClient();
+
+        DingtalkDocumentExportWorker worker = new DingtalkDocumentExportWorker(
+                client,
+                new LocalExportWriter(),
+                new DocxImageExtractor(),
+                new MarkdownImageLocalizer(),
+                Duration.ofMillis(1),
+                Duration.ofMillis(50)
+        );
+
+        DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
+
+        Path documentDirectory = Path.of(result.getLocalPath());
+        String webUrl = "http://43.162.99.91:18789/";
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.SUCCESS);
+        assertThat(Files.readString(documentDirectory.resolve("README.md"))).contains(webUrl);
+        assertThat(client.downloadedUrls).doesNotContain(webUrl);
+        assertThat(documentDirectory.resolve("attachments")).doesNotExist();
+    }
+
+    @Test
     void stopsBeforeDownloadAndWriteWhenCancellationArrivesAfterSubmit() throws Exception {
         DingtalkExportDocument document = newDocument();
         DingtalkClient client = mock(DingtalkClient.class);
@@ -390,7 +414,7 @@ class DingtalkDocumentExportWorkerTests {
 
     private static class MarkdownAndDocxClient extends FakeDingtalkClient {
         private final List<String> formats = new ArrayList<>();
-        private final List<String> downloadedUrls = new ArrayList<>();
+        protected final List<String> downloadedUrls = new ArrayList<>();
 
         @Override
         public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
@@ -616,6 +640,32 @@ class DingtalkDocumentExportWorkerTests {
                         """.getBytes());
                 zip.closeEntry();
             }
+        }
+    }
+
+    private static class OrdinaryWebLinkClient extends MarkdownAndDocxClient {
+        @Override
+        public void downloadFile(String downloadUrl, Path targetFile) {
+            if (downloadUrl.endsWith("document.md")) {
+                try {
+                    downloadedUrls.add(downloadUrl);
+                    Files.writeString(targetFile, """
+                            # Main Markdown
+
+                            [<span style="color: rgb(68, 68, 68);">http://43.162.99.91:18789/</span>](http://43.162.99.91:18789/)
+
+                            [portal.com](https://allowed.example/)
+
+                            [release](https://allowed.example/release/1.0)
+
+                            [server page](https://allowed.example/index.jsp)
+                            """);
+                    return;
+                } catch (Exception exception) {
+                    throw new RuntimeException(exception);
+                }
+            }
+            super.downloadFile(downloadUrl, targetFile);
         }
     }
 }

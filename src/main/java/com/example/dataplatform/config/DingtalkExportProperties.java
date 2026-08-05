@@ -3,6 +3,9 @@ package com.example.dataplatform.config;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.LinkedHashSet;
+import java.util.Set;
+
 /**
  * 钉钉导出功能的外部化配置项。
  */
@@ -23,6 +26,8 @@ public class DingtalkExportProperties {
     private int retryMaxDelaySeconds = 30;
     private int documentTimeoutSeconds = 600;
     private int jobTimeoutSeconds = 7200;
+    private Set<String> allowedDownloadHosts = new LinkedHashSet<>();
+    private long maxAttachmentSizeBytes = 104857600L;
     private String tempDirectory = System.getProperty("java.io.tmpdir") + "/data-platform-dingtalk";
     private String deliveryOutputDirectory = System.getProperty("java.io.tmpdir") + "/data-platform-document-delivery";
 }

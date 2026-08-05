@@ -9,15 +9,36 @@ import com.example.dataplatform.dingtalk.client.response.DingtalkExportTaskResul
 import com.example.dataplatform.dingtalk.client.response.DingtalkNode;
 import com.example.dataplatform.dingtalk.client.response.DingtalkNodePage;
 import com.example.dataplatform.dingtalk.client.response.DingtalkWorkspace;
+import com.example.dataplatform.dingtalk.security.SafeRemoteDownloadPolicy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.InitializingBean;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.io.CloseMode;
+import org.apache.hc.core5.util.Timeout;
 import org.springframework.stereotype.Component;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.io.InputStream;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -32,24 +53,31 @@ import java.util.Map;
  */
 @Slf4j
 @Component
-public class DingtalkHttpClient implements DingtalkClient {
+public class DingtalkHttpClient implements DingtalkClient, InitializingBean, DisposableBean {
     private final DingtalkExportProperties properties;
     private final RestClient restClient;
-    private final RestClient downloadRestClient;
+    private final SafeRemoteDownloadPolicy downloadPolicy;
+    private final CloseableHttpClient downloadHttpClient;
     private String cachedAccessToken;
     private Instant tokenExpiresAt = Instant.EPOCH;
 
     /**
      * 创建 DingtalkHttpClient 实例并注入所需依赖。
      */
-    public DingtalkHttpClient(DingtalkExportProperties properties) {
+    @Autowired
+    public DingtalkHttpClient(DingtalkExportProperties properties, SafeRemoteDownloadPolicy downloadPolicy) {
+        this(properties, downloadPolicy, createDownloadHttpClient(properties, downloadPolicy));
+    }
+
+    DingtalkHttpClient(DingtalkExportProperties properties,
+                       SafeRemoteDownloadPolicy downloadPolicy,
+                       CloseableHttpClient downloadHttpClient) {
         this.properties = properties;
+        this.downloadPolicy = downloadPolicy;
+        this.downloadHttpClient = downloadHttpClient;
         var requestFactory = requestFactory(properties);
         this.restClient = RestClient.builder()
                 .baseUrl("https://api.dingtalk.com")
-                .requestFactory(requestFactory)
-                .build();
-        this.downloadRestClient = RestClient.builder()
                 .requestFactory(requestFactory)
                 .build();
     }
@@ -141,22 +169,172 @@ public class DingtalkHttpClient implements DingtalkClient {
      */
     @Override
     public void downloadFile(String downloadUrl, Path targetFile) {
+        Path partFile = targetFile.resolveSibling(targetFile.getFileName() + ".part");
         try {
             log.debug("Downloading DingTalk export file, host={}, targetFile={}",
                     safeDownloadHost(downloadUrl), targetFile);
-            byte[] bytes = downloadRestClient
-                    .get()
-                    .uri(URI.create(downloadUrl))
-                    .retrieve()
-                    .body(byte[].class);
-            Files.createDirectories(targetFile.getParent());
-            Files.write(targetFile, bytes == null ? new byte[0] : bytes);
+            Files.createDirectories(targetFile.toAbsolutePath().getParent());
+            Files.deleteIfExists(partFile);
+            long bytes = downloadToPartFile(URI.create(downloadUrl), partFile);
+            moveCompletedDownload(partFile, targetFile);
             log.debug("Downloaded DingTalk export file, host={}, targetFile={}, bytes={}",
-                    safeDownloadHost(downloadUrl), targetFile, bytes == null ? 0 : bytes.length);
+                    safeDownloadHost(downloadUrl), targetFile, bytes);
+        } catch (BusinessException exception) {
+            deletePartFile(partFile);
+            log.warn("Rejected DingTalk export download, host={}, targetFile={}, message={}",
+                    safeDownloadHost(downloadUrl), targetFile, safeErrorMessage(exception));
+            throw exception;
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            deletePartFile(partFile);
+            throw new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, "下载被中断");
         } catch (Exception exception) {
+            deletePartFile(partFile);
             log.error("Failed to download DingTalk export file, host={}, targetFile={}, errorType={}, message={}",
                     safeDownloadHost(downloadUrl), targetFile, exception.getClass().getSimpleName(), safeErrorMessage(exception));
             throw new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, "Failed to download DingTalk export file: " + exception.getMessage());
+        }
+    }
+
+    private long downloadToPartFile(URI initialUri, Path partFile) throws Exception {
+        URI currentUri = initialUri;
+        for (int redirects = 0; ; redirects++) {
+            URI validatedUri = downloadPolicy.validate(currentUri);
+            DownloadAttempt attempt = executeDownloadRequest(validatedUri, partFile);
+            if (!attempt.redirect()) {
+                return attempt.bytes();
+            }
+            if (redirects >= 5) {
+                throw downloadFailed("下载地址重定向超过 5 次");
+            }
+            currentUri = validatedUri.resolve(attempt.location());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private DownloadAttempt executeDownloadRequest(URI uri, Path partFile) throws IOException {
+        CloseableHttpResponse response = downloadHttpClient.execute(new HttpGet(uri));
+        try {
+            int status = response.getCode();
+            if (isRedirect(status)) {
+                var location = response.getFirstHeader("Location");
+                if (location == null || location.getValue().isBlank()) {
+                    throw downloadFailed("重定向响应缺少 Location");
+                }
+                response.close(CloseMode.IMMEDIATE);
+                return DownloadAttempt.redirect(location.getValue());
+            }
+            if (status < 200 || status >= 300) {
+                throw downloadFailed("下载响应状态异常: " + status);
+            }
+            long bytes = writeLimited(response.getEntity(), partFile);
+            response.close();
+            return DownloadAttempt.completed(bytes);
+        } catch (IOException | RuntimeException exception) {
+            response.close(CloseMode.IMMEDIATE);
+            throw exception;
+        }
+    }
+
+    private long writeLimited(HttpEntity entity, Path partFile) throws IOException {
+        long limit = Math.max(1, properties.getMaxAttachmentSizeBytes());
+        long contentLength = entity == null ? 0 : entity.getContentLength();
+        if (contentLength > limit) {
+            throw downloadFailed("下载文件超过大小限制");
+        }
+
+        long total = 0;
+        byte[] buffer = new byte[8192];
+        InputStream input = entity == null ? InputStream.nullInputStream() : entity.getContent();
+        try (var output = Files.newOutputStream(partFile)) {
+            for (int read; (read = input.read(buffer)) != -1; ) {
+                total += read;
+                if (total > limit) {
+                    throw downloadFailed("下载文件超过大小限制");
+                }
+                output.write(buffer, 0, read);
+            }
+        }
+        return total;
+    }
+
+    private boolean isRedirect(int status) {
+        return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    private BusinessException downloadFailed(String message) {
+        return new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, message);
+    }
+
+    private void moveCompletedDownload(Path partFile, Path targetFile) throws Exception {
+        try {
+            Files.move(partFile, targetFile,
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException exception) {
+            Files.move(partFile, targetFile, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private void deletePartFile(Path partFile) {
+        try {
+            Files.deleteIfExists(partFile);
+        } catch (Exception exception) {
+            log.warn("Failed to delete partial DingTalk download, targetFile={}, message={}",
+                    partFile, exception.getMessage());
+        }
+    }
+
+    private static CloseableHttpClient createDownloadHttpClient(DingtalkExportProperties properties,
+                                                                 SafeRemoteDownloadPolicy policy) {
+        Timeout connectTimeout = Timeout.ofSeconds(Math.max(1, properties.getHttpConnectTimeoutSeconds()));
+        Timeout readTimeout = Timeout.ofSeconds(Math.max(1, properties.getHttpReadTimeoutSeconds()));
+        DnsResolver resolver = new DnsResolver() {
+            @Override
+            public InetAddress[] resolve(String host) throws UnknownHostException {
+                return policy.resolveValidatedAddresses(host);
+            }
+
+            @Override
+            public String resolveCanonicalHostname(String host) {
+                return host;
+            }
+        };
+        var connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setDnsResolver(resolver)
+                .setDefaultConnectionConfig(ConnectionConfig.custom()
+                        .setConnectTimeout(connectTimeout)
+                        .setSocketTimeout(readTimeout)
+                        .build())
+                .build();
+        return HttpClients.custom()
+                .setConnectionManager(connectionManager)
+                .setDefaultRequestConfig(RequestConfig.custom()
+                        .setResponseTimeout(readTimeout)
+                        .build())
+                .disableRedirectHandling()
+                .build();
+    }
+
+    @Override
+    public void afterPropertiesSet() {
+        ensureConfigured();
+        if (properties.getMaxAttachmentSizeBytes() <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "附件大小上限必须大于 0");
+        }
+    }
+
+    @Override
+    public void destroy() throws Exception {
+        downloadHttpClient.close();
+    }
+
+    private record DownloadAttempt(boolean redirect, String location, long bytes) {
+        private static DownloadAttempt redirect(String location) {
+            return new DownloadAttempt(true, location, 0);
+        }
+
+        private static DownloadAttempt completed(long bytes) {
+            return new DownloadAttempt(false, null, bytes);
         }
     }
 

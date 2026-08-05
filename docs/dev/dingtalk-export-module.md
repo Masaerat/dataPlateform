@@ -30,7 +30,7 @@ outputDirectory/
 - 每个文档独立落库、调度、导出、下载和写入。
 - Markdown 图片本地化到 `assets/`。
 - Markdown 内引用的钉钉文档递归导出到 `references/`。
-- Markdown 内非 Markdown 链接作为附件下载到 `attachments/`。
+- Markdown 内具有明确文件扩展名、且通过远程下载安全校验的 HTTPS 链接作为附件下载到 `attachments/`。
 - 顶层文档会先按文件扩展名判断导出类型，例如 Excel 直接导出为 `xlsx`，钉钉 AI 表格 `.axls` 也会导出为 `.xlsx`，不会先尝试 Markdown，并且文件直接放在文档目录下。
 - 根据远端更新时间/版本和本地文件存在情况跳过未变化文档。
 - 文档更新时覆盖原有本地导出内容，不再按 `jobId` 新建重复目录。
@@ -258,7 +258,9 @@ Worker 的错误处理策略：
 Markdown 内链接处理规则：
 
 - 指向钉钉文档的链接会优先作为引用文档递归导出到 `references/`，并把原链接改写为本地 `README.md`。
-- 指向普通文件的 HTTP 链接会下载到当前文档目录的 `attachments/`。
+- 普通网页 URL、纯 IP 页面地址和没有受支持附件扩展名的链接保留原样，不作为附件下载。`.com`、`.jsp`、`.json`、路径版本号等不会仅因为带点号就被当作文件。
+- 指向普通文件的 HTTPS 链接只有在主机位于允许列表、DNS 结果均为公网地址且文件未超过大小限制时，才下载到当前文档目录的 `attachments/`。
+- 附件下载失败或被安全策略拒绝时保留原链接，并将原因写入当前文档的 warnings，不令整篇文档失败。
 - 如果钉钉文档链接无法按 Markdown 导出，但错误里提示“只能导出为某格式”，会按提示格式降级下载为附件。
 - `attachments/` 只用于 Markdown 内容里被引用的附件；顶层 Excel、PDF、压缩包等文件不会放进 `attachments/`，而是直接放在自己的文档目录下。
 
@@ -292,10 +294,18 @@ Markdown 内链接处理规则：
 - 查询导出任务状态。
 - 下载导出文件。
 
+所有下载，包括钉钉导出任务返回的下载地址，都统一经过 `SafeRemoteDownloadPolicy`：
+
+- 只允许 HTTPS。
+- 主机必须精确匹配 `allowed-download-hosts`。
+- DNS 解析结果不得为回环、链路本地、私网、IPv6 ULA 或组播地址；校验后的地址由 Apache HttpClient 直接用于实际连接，避免校验后再次独立解析造成 DNS 重绑定窗口。
+- 重定向最多 5 次，每一跳重新执行完整校验。
+- 先校验 `Content-Length`，再对实际流式读取字节数计数；超限、重定向和错误响应会立即中断当前连接，不会为了复用连接而继续排空响应体，并删除 `.part` 文件。
+
 HTTP 客户端使用配置化超时：
 
 - `http-connect-timeout-seconds`：连接超时，默认 10 秒。
-- `http-read-timeout-seconds`：读取超时，默认 120 秒。
+- `http-read-timeout-seconds`：响应和流式读取空闲超时，默认 120 秒，响应体中途停止发送也会终止下载并删除 `.part`。
 
 节点元数据会兼容多个常见字段名读取更新时间和版本，例如 `updatedAt`、`modifiedTime`、`gmtModified`、`version`、`revision`。
 
@@ -436,7 +446,18 @@ dingtalk:
     retry-max-delay-seconds: ${DINGTALK_RETRY_MAX_DELAY_SECONDS:30}
     document-timeout-seconds: ${DINGTALK_DOCUMENT_TIMEOUT_SECONDS:600}
     job-timeout-seconds: ${DINGTALK_JOB_TIMEOUT_SECONDS:7200}
+    allowed-download-hosts: ${DINGTALK_ALLOWED_DOWNLOAD_HOSTS:}
+    max-attachment-size-bytes: ${DINGTALK_MAX_ATTACHMENT_SIZE_BYTES:104857600}
 ```
+
+部署要求：
+
+- `DINGTALK_APP_KEY`、`DINGTALK_APP_SECRET` 必须通过环境变量或部署密钥系统提供；任一为空时应用启动失败。
+- `DINGTALK_OPERATOR_ID` 通过环境变量提供，在创建导出任务时校验。
+- `DINGTALK_ALLOWED_DOWNLOAD_HOSTS` 是英文逗号分隔的精确主机名列表，例如 `download-a.example.com,download-b.example.com`，不要填写协议、路径或通配符。
+- 允许列表默认为空，此时所有远程文件下载都会被拒绝，包括钉钉导出任务返回的文件地址。部署前应根据钉钉实际返回的下载域名配置，并把重定向链上的域名一并加入。
+- `DINGTALK_MAX_ATTACHMENT_SIZE_BYTES` 默认 `104857600`，即 100 MiB。
+- 仓库历史中曾出现过的钉钉凭证不能继续使用，管理员必须在钉钉开放平台撤销并轮换，新凭证不得写入 Git。
 
 线程池：
 
@@ -483,6 +504,9 @@ dingtalk:
 - 执行器拆分。
 - 实时进度统计。
 - HTTP 下载超时。
+- 下载协议、主机允许列表、DNS 公网地址和逐跳重定向校验。
+- 响应头和实际流式字节数两层附件大小限制。
+- 普通网页 URL 不被误判为附件。
 - 单文档执行超时。
 - Job 超时残留任务清理。
 - 临时性错误重试。

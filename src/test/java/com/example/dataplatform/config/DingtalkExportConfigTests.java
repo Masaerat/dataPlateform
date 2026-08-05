@@ -12,7 +12,9 @@ class DingtalkExportConfigTests {
             .withUserConfiguration(DingtalkExportConfig.class)
             .withPropertyValues(
                     "dingtalk.export.job-concurrency=2",
-                    "dingtalk.export.export-concurrency=3"
+                    "dingtalk.export.export-concurrency=3",
+                    "dingtalk.export.allowed-download-hosts=download-a.example.com,download-b.example.com",
+                    "dingtalk.export.max-attachment-size-bytes=2048"
             );
 
     @Test
@@ -27,6 +29,9 @@ class DingtalkExportConfigTests {
             assertThat(jobExecutor).isNotSameAs(documentExecutor);
             assertThat(context.getBean(DingtalkExportProperties.class).getJobConcurrency()).isEqualTo(2);
             assertThat(context.getBean(DingtalkExportProperties.class).getExportConcurrency()).isEqualTo(3);
+            assertThat(context.getBean(DingtalkExportProperties.class).getAllowedDownloadHosts())
+                    .containsExactly("download-a.example.com", "download-b.example.com");
+            assertThat(context.getBean(DingtalkExportProperties.class).getMaxAttachmentSizeBytes()).isEqualTo(2048);
         });
     }
 }
