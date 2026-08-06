@@ -1,6 +1,6 @@
 # 钉钉文档导出模块开发者文档
 
-> 面向第一次接手项目的开发者。本文只展开“钉钉文档导出”内部实现；外部客户端鉴权、幂等、ZIP 和下载生命周期见 [文档交付模块](02-document-delivery.md)。
+> 面向第一次接手项目的开发者。本文只展开“钉钉文档导出”内部实现；自动触发见 [定时同步模块](03-scheduled-sync.md)，外部客户端鉴权、幂等、ZIP 和下载生命周期见 [文档交付模块](02-document-delivery.md)。
 
 ## 1. 先用一句话讲明白
 
@@ -9,7 +9,7 @@
 ## 2. 它在整个项目中的位置
 
 ```text
-外部系统提交 Wiki 路径 -> 文档交付模块 -> [钉钉文档导出模块] -> 本地版本缓存 -> 文档交付模块生成 ZIP -> 外部系统下载
+运维定时配置或外部系统提交 Wiki 路径 -> 定时同步/文档交付模块 -> [钉钉文档导出模块] -> 本地版本缓存 -> 文档交付模块按需生成 ZIP -> 外部系统下载
 ```
 
 导出模块接收三项核心输入：`wikiPath`、是否递归 `includeSubfolders`、本地 `outputDirectory`。它返回 `jobId`，并把执行进度写入 MySQL。成功后，每篇文档的完整文件目录发布到 `outputDirectory/cache/` 下，上层交付模块根据数据库中的 `local_path` 找到这些文件。
@@ -42,6 +42,7 @@
 | 来源/调用方 | 输入 | 前置条件 | 输出 | 接收方 |
 | --- | --- | --- | --- | --- |
 | `DingtalkMarkdownExportController` | `wikiPath`、递归标志、输出根目录 | 操作人和钉钉凭证可用 | `jobId`、初始 `PENDING` | 直接 API 调用方 |
+| `DingtalkScheduledSyncService` | 配置中的 Wiki 路径、递归标志、输出根目录 | 到达 Cron 时刻且同路径无近期活跃 Job | `jobId`、初始 `PENDING` | 定时同步模块日志、查询 API |
 | `DocumentDeliveryServiceImpl` | 交付任务转换出的导出请求 | 客户端鉴权和路径授权已通过 | 导出 Job、文档记录、本地缓存 | 文档交付模块 |
 | 钉钉 OpenAPI | 工作区、节点、导出任务和下载响应 | 应用具备权限 | 节点元数据、导出文件 | Collector、Worker |
 | 本模块 | `DingtalkExportJob` 和文档计划 | MySQL/Flyway 可用 | 状态、计数、同步状态 | 查询 API、交付模块 |
@@ -80,6 +81,8 @@
 | `component/document/*.java` | 转换与图片处理 | 从 DOCX 提取图片、改写 Markdown 引用 | Worker | ZIP/JDK 文件 API |
 | `component/file/LocalExportWriter.java` | staging 和文档写入 | 生成 README、manifest 和配套目录 | Worker | 文件系统 |
 | `resources/mapper/Dingtalk*.xml` | SQL | Job、Document、Sync State 持久化 | MyBatis Mapper | MySQL |
+
+`DingtalkExportJobMapper.countRecentActiveByWikiPath` 是定时同步模块使用的只读扩展：它按 `wiki_path`、`PENDING/RUNNING` 状态和 `updated_at` 窗口计数，不改变导出 Job 状态机。
 
 ## 6. 子模块详解
 
@@ -366,6 +369,19 @@ Content-Type: application/json
 - 自动化测试：2026-08-06 运行 `mvn test`，共 173 个测试，172 通过、0 失败、0 错误、1 个容量 smoke 默认跳过；Markdown 链接、围栏和 `git diff --check` 通过。
 - 人工测试：从 README 打开本文件，按核心链路逐项定位类、表、配置和测试；预期所有名称可在当前仓库找到。失败时记录断链或不存在的符号并修正文档。
 - 影响与限制：未执行真实钉钉调用；文档准确性仍需在真实租户验收时继续校正。
+
+### Task 2026-08-06：支持定时同步模块复用导出链路
+
+- 背景与目标：新增的定时同步模块需要在提交前判断同一 Wiki 路径是否已有近期活跃导出，同时所有实际导出仍走本模块既有入口。
+- 增强前：Job Mapper 只能按 `jobId` 查询，外部编排无法低成本判断同路径活跃任务。
+- 增强后：Mapper 可按路径、`PENDING/RUNNING` 状态和更新时间窗口计数；定时模块随后调用现有 `DingtalkMarkdownExportService.create`，不会产生第二套导出逻辑。
+- 方案与取舍：只增加只读查询，没有增加新字段、迁移或唯一约束；符合单实例 MVP，但多实例下查询和插入仍不是原子操作。
+- 实现步骤：在 Mapper 接口与 XML 增加 `countRecentActiveByWikiPath`，由定时模块传入基于 `job-timeout-seconds` 计算的窗口下界，并用 H2 Mapper 测试覆盖路径、状态和陈旧 Job。
+- 代码改动：`DingtalkExportJobMapper.java`、`DingtalkExportJobMapper.xml`、`DingtalkExportMapperTests.java`。
+- 链路与数据：新增查询只读 Job 表；真正创建后仍执行 `create -> INSERT PENDING -> runJob` 原链路，现有状态和缓存契约不变。
+- 自动化测试：2026-08-06 全量 `mvn test` 共 179 个测试，178 通过、1 个容量 smoke 默认跳过。
+- 人工测试：保持一个同路径 Job 为活跃状态，等待定时触发应跳过；Job 进入终态后下次触发应创建新 Job，并由增量 Planner 跳过未变化文档。
+- 影响与限制：没有触发来源字段；陈旧活跃记录超过 Job 超时后不再阻塞新任务，但旧记录不会由该查询修复。
 
 ## 11. 排障手册
 

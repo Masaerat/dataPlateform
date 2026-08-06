@@ -89,6 +89,34 @@ class DingtalkExportMapperTests {
     }
 
     @Test
+    void countsOnlyActiveJobsForTheRequestedWikiPath() {
+        LocalDateTime now = LocalDateTime.now();
+        DingtalkExportJob pending = newJob("exp_active_pending", now);
+        pending.setWikiPath("workspace/scheduled");
+        DingtalkExportJob running = newJob("exp_active_running", now);
+        running.setWikiPath("workspace/scheduled");
+        running.setStatus(DingtalkExportJobStatus.RUNNING);
+        DingtalkExportJob finished = newJob("exp_finished", now);
+        finished.setWikiPath("workspace/scheduled");
+        finished.setStatus(DingtalkExportJobStatus.SUCCESS);
+        DingtalkExportJob staleActive = newJob("exp_stale_active", now.minusHours(3));
+        staleActive.setWikiPath("workspace/scheduled");
+        DingtalkExportJob otherPath = newJob("exp_other", now);
+        otherPath.setWikiPath("workspace/other");
+
+        jobMapper.insert(pending);
+        jobMapper.insert(running);
+        jobMapper.insert(finished);
+        jobMapper.insert(staleActive);
+        jobMapper.insert(otherPath);
+
+        LocalDateTime cutoff = now.minusHours(1);
+        assertThat(jobMapper.countRecentActiveByWikiPath("workspace/scheduled", cutoff)).isEqualTo(2);
+        assertThat(jobMapper.countRecentActiveByWikiPath("workspace/other", cutoff)).isEqualTo(1);
+        assertThat(jobMapper.countRecentActiveByWikiPath("workspace/missing", cutoff)).isZero();
+    }
+
+    @Test
     void findsActiveDocumentsStartedBeforeDeadline() {
         LocalDateTime now = LocalDateTime.now();
         DingtalkExportJob job = newJob("exp_mapper_stale", now);

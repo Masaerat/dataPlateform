@@ -46,6 +46,14 @@
         WHERE job_id = #{jobId}
     </select>
 
+    <select id="countRecentActiveByWikiPath" resultType="int">
+        SELECT COUNT(*)
+        FROM dingtalk_export_job
+        WHERE wiki_path = #{wikiPath}
+          AND status IN ('PENDING', 'RUNNING')
+          AND updated_at &gt;= #{updatedAfter}
+    </select>
+
     <update id="updateStatusAndCounts" parameterType="com.example.dataplatform.dingtalk.domain.entity.DingtalkExportJob">
         UPDATE dingtalk_export_job
         SET status = #{status},

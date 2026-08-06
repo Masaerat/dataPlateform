@@ -57,6 +57,13 @@ dingtalk:
     max-attachment-size-bytes: ${document-delivery.max-attachment-size-bytes}
     temp-directory: ${DINGTALK_TEMP_DIRECTORY:${java.io.tmpdir}/data-platform-dingtalk}
     delivery-output-directory: ${DOCUMENT_DELIVERY_OUTPUT_DIRECTORY:${java.io.tmpdir}/data-platform-document-delivery}
+  scheduled-sync:
+    enabled: ${DINGTALK_SCHEDULED_SYNC_ENABLED:false}
+    cron: "${DINGTALK_SCHEDULED_SYNC_CRON:0 0 2 * * *}"
+    zone: ${DINGTALK_SCHEDULED_SYNC_ZONE:Asia/Shanghai}
+    wiki-paths: ${DINGTALK_SCHEDULED_SYNC_WIKI_PATHS:}
+    include-subfolders: ${DINGTALK_SCHEDULED_SYNC_INCLUDE_SUBFOLDERS:true}
+    output-directory: ${DINGTALK_SCHEDULED_SYNC_OUTPUT_DIRECTORY:${DOCUMENT_DELIVERY_OUTPUT_DIRECTORY:${java.io.tmpdir}/data-platform-document-delivery}}
 
 document-delivery:
   package-retention-hours: ${DOCUMENT_DELIVERY_PACKAGE_RETENTION_HOURS:24}
