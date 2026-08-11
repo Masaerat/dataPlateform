@@ -1,0 +1,163 @@
+# 文本 RAG 模块开发者文档
+
+## 1. 模块在完整链路中的位置
+
+项目已经能把钉钉知识库导出为本地 `exported` 可读快照。文本 RAG 模块从这份快照开始工作，规划链路如下：
+
+```text
+钉钉 Wiki
+  -> dingtalk 导出与 exported 快照
+  -> RAG ingestion 快照读取（Task 1 已实现）
+  -> rag.processing 清洗、去重与自适应切块（未实现）
+  -> rag.index BM25 与向量索引（未实现）
+  -> rag.retrieval 混合召回（未实现）
+  -> rag.rerank 精排（未实现）
+  -> rag.answer 上下文组装与回答（未实现）
+  -> rag.evaluation 效果评测（未实现）
+```
+
+ingestion 是导出文件格式与后续 RAG 算法之间的边界。代码没有为了这个边界硬建 `Service/Impl`：`rag.component.RagSnapshotReader` 直接提供读取方法，`rag.domain` 单独保存数据契约。后续模块只依赖结果对象，不需要再次理解 `README.md` 在哪里、`manifest.json` 有哪些字段、`references` 表示什么或某一篇文件损坏后怎样继续。
+
+## 2. 当前范围
+
+Task 1 只实现只读 ingestion：
+
+- 输入是包含多个知识库目录的 `exported` 根目录。
+- 每个知识库目录的物理名称是稳定的 `workspaceKey`；报告里的 `workspaceName` 是展示名称。
+- 同时存在物理 `README.md` 和 `manifest.json` 的目录才会成为有效文档。
+- 正文按 UTF-8 读取，并对原始 UTF-8 字节计算 SHA-256。
+- `references` 下的每次引用都保留为独立文档出现位置，并记录直接父文档和引用深度。
+- `_export-report.json` 中的 `failedDocuments` 转换为结构化的源覆盖缺口。
+- 单篇坏文档被跳过并产生 `RagSnapshotIssue`，其他文档继续读取。
+
+当前明确不负责：清洗、去重、切块、Lucene、Embedding、向量检索、数据库状态、增量索引、HTTP 接口、Spring Bean 配置、权限、OCR、图片理解和回答生成。因为目前只有一个文件系统实现，也没有 Controller，所以没有创建 service 接口、Impl 包或 HTTP 结果包装。
+
+## 3. exported 目录怎样被解释
+
+一个最小输入示例如下：
+
+```text
+exported/
+  workspace-a/
+    _export-report.json
+    使用说明.adoc/
+      README.md
+      manifest.json
+      assets/                       # 不进入正文扫描
+      attachments/                  # 不进入正文扫描
+      references/
+        设计方案/
+          README.md
+          manifest.json
+          references/
+            细节说明/
+              README.md
+              manifest.json
+```
+
+扫描器只把 `exported` 的直接子目录当作知识库。遍历知识库时不跟随符号链接，不进入名为 `assets` 或 `attachments` 的目录，但会继续进入 `references`。目录中只出现 `README.md` 或只出现 `manifest.json` 时，扫描器认为这是不完整文档，记录问题后跳过。
+
+引用关系按“直接引用者”保存：上例中的“设计方案”父 UUID 是“使用说明”的 UUID，引用深度为 1；“细节说明”父 UUID 是“设计方案”的 UUID，深度为 2。这样后续回答可以准确展示内容来自哪一层引用。
+
+## 4. Java 数据契约
+
+### 4.1 `RagSourceDocument`
+
+`RagSourceDocument`、`RagSourceCoverageFailure`、`RagSnapshotIssue` 和 `RagSnapshotScanResult` 位于 `rag/domain/internal`；问题枚举位于 `rag/domain/enums`。这些对象只表达 RAG 读取结果，不包含文件遍历方法。
+
+每个可读取的文档出现位置对应一个 `RagSourceDocument`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `workspaceKey` | `exported` 下知识库目录的物理名称，用于稳定区分多个知识库 |
+| `workspaceName` | `_export-report.json` 中的人类可读名称；没有有效报告时回退为 `workspaceKey` |
+| `dentryUuid` | `manifest.json` 中的钉钉文档 UUID |
+| `docName` | `manifest.json` 中的原始文档名称 |
+| `relativePath` | 相对知识库根目录、统一使用 `/` 的出现位置 |
+| `markdown` | `README.md` 的完整 UTF-8 文本 |
+| `contentHash` | `README.md` 原始字节的 64 位小写 SHA-256 十六进制摘要 |
+| `reference` | 是否位于另一篇文档的 `references` 子树中 |
+| `parentDentryUuid` | 直接父文档 UUID；父文档损坏时可能为空并同时产生 issue |
+| `referenceDepth` | 顶层文档为 0，一级引用为 1，依次递增 |
+| `sourceWarnings` | `manifest.json` 的 `warnings` 字符串列表 |
+| `sourceDirectory` | 本次读取所对应的绝对物理目录，供排障和后续读取同目录资源使用 |
+
+对象列表不可修改，`sourceWarnings` 也会防御性复制。ingestion 不根据 `contentHash` 去重：相同内容位于不同路径或不同知识库时会产生多个对象。是否合并以及哪个对象作为规范版本属于后续 `processing` 的职责。
+
+### 4.2 `RagSourceCoverageFailure`
+
+`_export-report.json` 的每个 `failedDocuments` 条目会转换为一个覆盖缺口，保存知识库、UUID、文档名、原始路径和导出错误码。它不是扫描器自身的错误，而是告诉后续系统：“源知识库中存在这篇文档，但当前快照没有可检索正文。”
+
+### 4.3 `RagSnapshotIssue`
+
+issue 表示读取快照时发生的局部问题。`RagSnapshotIssueCode` 当前包含：
+
+- `SYMBOLIC_LINK_SKIPPED`：发现符号链接，未跟随。
+- `INCOMPLETE_DOCUMENT`：`README.md` 与 `manifest.json` 没有同时存在且均为普通文件。
+- `DOCUMENT_TOO_LARGE`：Markdown 超过 2 MiB。
+- `DOCUMENT_READ_FAILED`：正文无法读取或不是合法 UTF-8。
+- `INVALID_MANIFEST`：manifest 不是合法对象、缺少关键字符串或 warnings 格式错误。
+- `PARENT_DOCUMENT_UNAVAILABLE`：引用正文可读，但直接父文档没有成功转换。
+- `INVALID_EXPORT_REPORT`：导出报告不是预期 JSON 结构。
+
+每条 issue 都带有 `workspaceKey`、相对路径和可读消息，问题定位不需要重新猜目录。
+
+### 4.4 `RagSnapshotScanResult`
+
+一次扫描返回三组不可修改列表：`documents`、`coverageFailures` 和 `issues`。三组结果都按知识库与路径确定性排序，因此同一快照重复扫描不会因为文件系统枚举顺序不同而改变后续索引输入顺序。
+
+## 5. 代码入口与执行顺序
+
+入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
+
+```java
+RagSnapshotReader reader = new RagSnapshotReader(objectMapper);
+RagSnapshotScanResult result = reader.scan(Path.of("C:/exports/exported"));
+```
+
+一次调用按以下顺序执行：
+
+1. 把输入根目录转成绝对规范路径；根目录为空、不存在、不是目录、不可读或本身是符号链接时，抛出公共 `BusinessException`，错误码为 `RAG_SNAPSHOT_ROOT_INVALID`。
+2. 按目录名排序读取每个知识库，不把根目录中的普通文件当作知识库。
+3. 使用不跟随符号链接的文件树遍历收集候选文档和 `_export-report.json`；跳过正文之外的 `assets`、`attachments`。
+4. 先读取报告，确定 `workspaceName` 并收集源覆盖失败。
+5. 按目录深度和相对路径读取文档，使父文档先于引用文档处理。
+6. 校验 manifest，检查 Markdown 大小，严格按 UTF-8 解码并计算 SHA-256。
+7. 根据物理候选目录建立直接父引用关系；父文档读取失败不会导致可读子引用一起丢失。
+8. 最后统一排序并返回结果。
+
+扫描过程不创建文件、不写数据库、不修改 exported，也不会持有遍历流或文件句柄到方法返回之后。
+
+## 6. 失败边界与容量
+
+整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
+
+当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描，没有文件时间戳缓存或数据库增量状态。用户当前每个知识库约 300 到 1,000 篇短文档，这个实现优先保持简单和可调试；增量扫描留到索引模块能够定义版本与提交一致性之后再做。
+
+## 7. 自动化与人工验证
+
+单元测试 `RagSnapshotReaderTests` 覆盖：
+
+- 多知识库读取、稳定排序和相同内容不去重。
+- 一级、二级引用的直接父 UUID 与深度。
+- manifest warnings、SHA-256 和绝对源目录。
+- 导出失败报告转换。
+- 不完整文档、坏 manifest、超大 Markdown 的失败隔离。
+- 父文档损坏时仍保留可读引用。
+- 跳过 `assets` 与 `attachments`。
+- 无效根目录整次失败。
+
+`RagSnapshotRealCorpusSmokeTests` 默认跳过，传入 `rag.snapshot.root` 才读取真实快照。2026-08-11 对 `C:\Users\Administrator\Desktop\output\exported` 的只读结果为：459 个文档出现位置、20 条源覆盖失败、0 条扫描 issue。
+
+人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
+
+## 8. Task 1 实现记录：统一读取 exported 快照
+
+- 背景：Task 前没有 RAG 代码。如果让切块器或 Lucene 直接遍历 exported，每一层都会重复承担路径、manifest、引用和局部失败语义，出现漏答时难以判断问题位于读取、切块还是检索。
+- 目标与验收：多个知识库快照能够被转换为稳定 Java 对象；局部坏文档隔离；引用和源覆盖缺口不丢失；不修改源数据。
+- 方案取舍：最终采用单一纯 Java `RagSnapshotReader` 加独立 domain record，不创建只有一个实现的 `Service/Impl`。最初版本把所有类型平铺在 `rag.ingestion`，用户验收时指出目录耦合，随后按现有项目结构拆成 `component` 与 `domain`。仍然保留所有出现位置，不在 ingestion 去重。
+- 关键实现：`rag/component/RagSnapshotReader` 只放文件读取方法；`rag/domain/internal` 只放结果数据；`rag/domain/enums` 只放局部问题枚举。读取器使用 `Files.walkFileTree`、Jackson 和 JDK `MessageDigest`，没有引入新依赖。
+- 异常路径：根边界、遍历和容量错误复用 `common.exception.BusinessException`，并在公共 `ErrorCode` 增加三个 RAG 错误码；文档和报告级问题仍进入 RAG 结果中的 issues；引用父文档损坏时子引用继续返回但父 UUID 为空。
+- 自动化证据：`RagSnapshotReaderTests` 6 个测试通过；带真实根目录运行读取测试和 smoke 时共 7 个测试通过并验证 459/20/0；结构调整后完整 `mvn test` 共 196 个测试，194 通过、0 失败、0 错误、2 个条件 smoke 跳过。
+- 兼容性：未修改导出目录格式、数据库、接口、配置和已有模块。`application.yml` 没有被本 Task 修改。
+- 后续边界：Task 1 验收后才能规划或实施 `rag.processing`；当前代码没有预先进行清洗、去重或切块。
