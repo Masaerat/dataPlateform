@@ -112,6 +112,7 @@ class DingtalkExportCapacitySmokeTests {
                     mock(com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper.class),
                     new com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher(
                             new com.example.dataplatform.dingtalk.service.cache.DocumentCacheValidator(new ObjectMapper())),
+                    mock(com.example.dataplatform.dingtalk.service.cache.ReadableDocumentSnapshotPublisher.class),
                     Runnable::run,
                     new ObjectMapper(),
                     properties

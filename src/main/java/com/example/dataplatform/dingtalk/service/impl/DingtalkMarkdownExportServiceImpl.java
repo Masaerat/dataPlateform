@@ -20,6 +20,7 @@ import com.example.dataplatform.common.util.SafePathUtil;
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportCreateResponse;
 import com.example.dataplatform.dingtalk.domain.vo.DingtalkMarkdownExportJobResponse;
 import com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher;
+import com.example.dataplatform.dingtalk.service.cache.ReadableDocumentSnapshotPublisher;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,6 +56,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
     private final DingtalkDocumentIncrementalPlanner incrementalPlanner;
     private final DingtalkDocumentSyncStateMapper syncStateMapper;
     private final ImmutableDocumentCachePublisher cachePublisher;
+    private final ReadableDocumentSnapshotPublisher readableSnapshotPublisher;
     private final Executor executor;
     private final ObjectMapper objectMapper;
     private final DingtalkExportProperties properties;
@@ -71,6 +73,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
                                              DingtalkDocumentIncrementalPlanner incrementalPlanner,
                                              DingtalkDocumentSyncStateMapper syncStateMapper,
                                              ImmutableDocumentCachePublisher cachePublisher,
+                                             ReadableDocumentSnapshotPublisher readableSnapshotPublisher,
                                              @Qualifier("dingtalkJobExecutor") Executor executor,
                                              ObjectMapper objectMapper,
                                              DingtalkExportProperties properties) {
@@ -83,6 +86,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
         this.incrementalPlanner = incrementalPlanner;
         this.syncStateMapper = syncStateMapper;
         this.cachePublisher = cachePublisher;
+        this.readableSnapshotPublisher = readableSnapshotPublisher;
         this.executor = executor;
         this.objectMapper = objectMapper;
         this.properties = properties;
@@ -202,6 +206,7 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             taskScheduler.process(job.getOperatorId(), jobId, Path.of(job.getOutputDirectory()));
             failStaleActiveDocuments(job);
             publishSuccessfulDocumentsAndUpdateSyncState(job);
+            readableSnapshotPublisher.publish(job, documentMapper.findByJobId(job.getJobId()));
             finishJob(job);
         } catch (Exception exception) {
             job.setStatus(DingtalkExportJobStatus.FAILED);

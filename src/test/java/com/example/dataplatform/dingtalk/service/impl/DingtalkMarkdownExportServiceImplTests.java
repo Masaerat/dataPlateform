@@ -21,6 +21,7 @@ import com.example.dataplatform.dingtalk.domain.internal.ParsedWikiPath;
 import com.example.dataplatform.dingtalk.domain.internal.ResolvedWikiFolder;
 import com.example.dataplatform.dingtalk.domain.internal.PublishedDocumentCache;
 import com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher;
+import com.example.dataplatform.dingtalk.service.cache.ReadableDocumentSnapshotPublisher;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,8 @@ class DingtalkMarkdownExportServiceImplTests {
     private DingtalkDocumentSyncStateMapper syncStateMapper;
     @Mock
     private ImmutableDocumentCachePublisher cachePublisher;
+    @Mock
+    private ReadableDocumentSnapshotPublisher readableSnapshotPublisher;
 
     private final Executor sameThreadExecutor = Runnable::run;
 
@@ -111,6 +114,7 @@ class DingtalkMarkdownExportServiceImplTests {
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
                 pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
+                readableSnapshotPublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.create(request);
@@ -176,6 +180,7 @@ class DingtalkMarkdownExportServiceImplTests {
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
                 pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
+                readableSnapshotPublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.create(request);
@@ -238,6 +243,7 @@ class DingtalkMarkdownExportServiceImplTests {
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
                 pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
+                readableSnapshotPublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         service.create(request);
@@ -253,6 +259,11 @@ class DingtalkMarkdownExportServiceImplTests {
         verify(syncStateMapper, times(1)).updateIfNotOlder(syncState.capture());
         assertThat(syncState.getValue().getRemoteUpdatedAt())
                 .isEqualTo(LocalDateTime.parse("2026-07-29T12:00:00"));
+        ArgumentCaptor<List<DingtalkExportDocument>> readableDocuments = ArgumentCaptor.forClass(List.class);
+        verify(readableSnapshotPublisher).publish(eq(persistedJob.get()), readableDocuments.capture());
+        assertThat(readableDocuments.getValue())
+                .extracting(DingtalkExportDocument::getStatus)
+                .containsExactly(DingtalkExportDocumentStatus.SUCCESS, DingtalkExportDocumentStatus.SKIPPED);
     }
 
     @Test
@@ -303,6 +314,7 @@ class DingtalkMarkdownExportServiceImplTests {
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
                 pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
+                readableSnapshotPublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         service.create(request);
@@ -333,6 +345,7 @@ class DingtalkMarkdownExportServiceImplTests {
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
                 pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
+                readableSnapshotPublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         var response = service.get("exp_001");
@@ -365,6 +378,7 @@ class DingtalkMarkdownExportServiceImplTests {
 
         var service = new DingtalkMarkdownExportServiceImpl(jobMapper, documentMapper, pathParser,
                 pathResolver, documentCollector, taskScheduler, incrementalPlanner, syncStateMapper, cachePublisher,
+                readableSnapshotPublisher,
                 sameThreadExecutor, new ObjectMapper(), properties);
 
         var createResponse = service.create(request);

@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashSet;
+import java.util.List;
 
 /**
  * 将配置的 Wiki 路径转换为现有钉钉导出任务。
@@ -80,11 +81,37 @@ public class DingtalkScheduledSyncService {
         if (properties.getWikiPaths() == null) {
             return normalized;
         }
-        properties.getWikiPaths().stream()
+        List<String> candidates = properties.getWikiPaths().stream()
                 .filter(path -> path != null && !path.isBlank())
-                .map(String::trim)
-                .forEach(normalized::add);
+                .map(this::normalizeWikiPath)
+                .filter(path -> !path.isEmpty())
+                .distinct()
+                .sorted(java.util.Comparator.comparingInt(this::pathDepth).thenComparing(String::compareTo))
+                .toList();
+        for (String candidate : candidates) {
+            String ancestor = normalized.stream()
+                    .filter(existing -> candidate.startsWith(existing + "/"))
+                    .findFirst()
+                    .orElse(null);
+            if (ancestor != null) {
+                log.warn("Skipped overlapping scheduled DingTalk wiki path, wikiPath={}, coveredBy={}",
+                        candidate, ancestor);
+                continue;
+            }
+            normalized.add(candidate);
+        }
         return normalized;
+    }
+
+    private String normalizeWikiPath(String path) {
+        return java.util.Arrays.stream(path.trim().replace('\\', '/').split("/+"))
+                .map(String::trim)
+                .filter(segment -> !segment.isEmpty())
+                .collect(java.util.stream.Collectors.joining("/"));
+    }
+
+    private int pathDepth(String path) {
+        return path.isEmpty() ? 0 : path.split("/").length;
     }
 
     private String resolveOutputDirectory() {

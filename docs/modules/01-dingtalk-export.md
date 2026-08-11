@@ -9,10 +9,10 @@
 ## 2. 它在整个项目中的位置
 
 ```text
-运维定时配置或外部系统提交 Wiki 路径 -> 定时同步/文档交付模块 -> [钉钉文档导出模块] -> 本地版本缓存 -> 文档交付模块按需生成 ZIP -> 外部系统下载
+运维定时配置或外部系统提交 Wiki 路径 -> 定时同步/文档交付模块 -> [钉钉文档导出模块] -> 本地版本缓存 + 可读目录镜像 -> 文档交付模块按需生成 ZIP -> 外部系统下载
 ```
 
-导出模块接收三项核心输入：`wikiPath`、是否递归 `includeSubfolders`、本地 `outputDirectory`。它返回 `jobId`，并把执行进度写入 MySQL。成功后，每篇文档的完整文件目录发布到 `outputDirectory/cache/` 下，上层交付模块根据数据库中的 `local_path` 找到这些文件。
+导出模块接收三项核心输入：`wikiPath`、是否递归 `includeSubfolders`、本地 `outputDirectory`。它返回 `jobId`，并把执行进度写入 MySQL。成功后，每篇文档的完整文件目录发布到 `outputDirectory/cache/` 下，上层交付模块根据数据库中的 `local_path` 找到这些文件；同时在 `outputDirectory/exported/` 发布按知识库层级组织的人工可读快照。
 
 模块也暴露底层 API `/api/dingtalk/markdown-exports`，便于直接创建和查询导出任务。该 API 当前不经过文档交付客户端鉴权，生产部署时不能默认暴露给不受信网络。
 
@@ -26,7 +26,9 @@
 - 导出 Markdown、DOCX 图片和常见顶层文件；处理引用文档和允许下载的附件。
 - 根据远端版本、更新时间和本地缓存完整性决定导出或跳过。
 - 通过 staging 目录和原子移动发布不可变版本缓存。
+- 从不可变缓存发布按钉钉知识库目录组织的最新可读快照和失败报告。
 - 记录 Job/Document 状态、实时进度、错误码、重试次数和同步状态。
+- 应用启动时识别上一 JVM 遗留的活动 Job，将 Job 和其中仍活动的文档统一终结为可诊断的中断失败。
 - 对远程下载执行 HTTPS、主机允许列表、DNS 公网地址、重定向和大小校验。
 
 ### 3.2 不负责什么
@@ -34,7 +36,7 @@
 - 不管理外部调用方身份、API Key、Wiki 路径授权和租户隔离，这些属于文档交付模块。
 - 不生成最终交付 ZIP，也不控制 ZIP 下载有效期。
 - 不实现全文检索、RAG、内容理解或文档编辑。
-- 不保证应用重启后继续执行原 Job；当前执行器位于本 JVM。
+- 不保证应用重启后继续执行原 Job；当前执行器位于本 JVM，重启后旧任务会失败终结，需要重新发起。
 - 不负责多实例间共享本地缓存。
 
 ### 3.3 输入与输出
@@ -59,6 +61,7 @@
 | staging + 原子移动 | 避免其他线程看到半写缓存 | 发布成功与否清晰 | `ImmutableDocumentCachePublisher.publish` | 输出目录、临时目录 |
 | 版本化不可变缓存 | 同一远端版本只发布一次，旧 Job 可安全复用 | 避免原地覆盖造成并发读取不一致 | `cache/<workspace>/<dentryUuid>/<versionKey>` | 远端版本和更新时间 |
 | 状态机 | 让调用方看到异步进度与失败 | 任务跨多个远程和文件步骤 | Job/Document 枚举及 Mapper | 文档/Job 超时 |
+| `ApplicationRunner` + 事务 | 在定时提交前对账上一进程遗留状态 | 原线程和 Future 无法跨 JVM 恢复 | `DingtalkExportRecoveryRunner` 调用 `DingtalkExportRecoveryService` | 单实例部署约束 |
 
 “不可变缓存”指已发布版本目录不再被原地修改。新版本写到新的 `versionKey` 目录，旧版本仍保持完整；这样 ZIP 打包时不会读到一半旧、一半新的文件。
 
@@ -77,12 +80,14 @@
 | `dingtalk/service/impl/DingtalkDocumentTaskScheduler.java` | `process` | 并发执行、超时、取消迟到结果、刷新进度 | Service | Worker、进度 Service、文档 Mapper |
 | `dingtalk/service/impl/DingtalkDocumentExportWorker.java` | `exportDocument` | 单文档格式判断、导出、转换、引用和附件 | Scheduler | `DingtalkClient`、文档/文件组件 |
 | `dingtalk/service/cache/ImmutableDocumentCachePublisher.java` | `publish` | 校验 staging 并发布版本缓存 | Service | `DocumentCacheValidator`、文件系统 |
+| `dingtalk/recovery/DingtalkExportRecoveryRunner.java` | `run` | 记录启动边界并在应用启动后执行一次恢复 | Spring Boot | `DingtalkExportRecoveryService` |
+| `dingtalk/recovery/DingtalkExportRecoveryService.java` | `failInterruptedJobs` | 事务性终结启动前遗留的活动 Job 和活动文档 | Recovery Runner | Job/Document Mapper |
 | `dingtalk/client/DingtalkHttpClient.java` | `list*`、`submitExport`、`queryExportTask`、`downloadFile` | 真实钉钉调用与受限下载 | Resolver、Collector、Worker | 钉钉 OpenAPI、`SafeRemoteDownloadPolicy` |
 | `component/document/*.java` | 转换与图片处理 | 从 DOCX 提取图片、改写 Markdown 引用 | Worker | ZIP/JDK 文件 API |
 | `component/file/LocalExportWriter.java` | staging 和文档写入 | 生成 README、manifest 和配套目录 | Worker | 文件系统 |
 | `resources/mapper/Dingtalk*.xml` | SQL | Job、Document、Sync State 持久化 | MyBatis Mapper | MySQL |
 
-`DingtalkExportJobMapper.countRecentActiveByWikiPath` 是定时同步模块使用的只读扩展：它按 `wiki_path`、`PENDING/RUNNING` 状态和 `updated_at` 窗口计数，不改变导出 Job 状态机。
+`DingtalkExportJobMapper.countRecentActiveByWikiPath` 是定时同步模块使用的只读扩展：它按 `wiki_path`、`PENDING/RUNNING` 状态和 `updated_at` 窗口计数，不改变导出 Job 状态机。`findActiveUpdatedBefore` 则只供启动恢复使用，查询 `updated_at` 严格早于本次启动边界的活动 Job，避免把本次进程刚创建的任务误判为遗留任务。
 
 ## 6. 子模块详解
 
@@ -237,6 +242,36 @@ Job 状态：`PENDING -> RUNNING -> SUCCESS | PARTIAL_SUCCESS | FAILED`。文档
 
 对应测试：`ImmutableDocumentCachePublisherTests`、`SafeRemoteDownloadPolicyTests`、`DingtalkHttpClientTests`。测试覆盖主机、DNS、重定向、头部/流式大小限制、读取停滞、临时文件清理、并发复用和符号链接。
 
+### 6.6 应用启动时恢复中断任务
+
+#### 解决什么问题
+
+导出执行在线程池和当前 JVM 中。进程被关闭时，数据库里的 Job 或文档可能停在 `PENDING/RUNNING`，但实际已经没有线程能继续执行。定时同步会把这种记录当成同路径活动任务并跳过，所以服务看起来像“不再导出”。运行期的快速失败和超时收尾依赖原线程仍在执行，无法覆盖 JVM 已退出的情况。
+
+#### 代码如何实现
+
+1. Spring 构造 `DingtalkExportRecoveryRunner` 时立即记录 `startupCutoff`，这个时间点是区分旧进程记录和本次进程新任务的边界。
+2. 应用启动完成后，最高优先级 `ApplicationRunner` 调用 `DingtalkExportRecoveryService.failInterruptedJobs(startupCutoff)` 一次。
+3. `findActiveUpdatedBefore` 只查询 `updated_at < startupCutoff` 且状态为 `PENDING/RUNNING` 的 Job；终态 Job 和边界之后创建的 Job 不参与恢复。
+4. 对每个遗留 Job，只把 `PENDING/RUNNING` 文档改为 `FAILED`，写入 `DINGTALK_EXPORT_INTERRUPTED`、中断说明和结束时间，同时清空可能不可信的 `local_path`。
+5. 已经 `SUCCESS/SKIPPED/FAILED` 的文档保持原状态和原错误；随后按文档表重新计算 Job 的总数、成功数和失败数，清零活动计数，并把 Job 终结为 `FAILED/DINGTALK_EXPORT_INTERRUPTED`。
+6. 整批恢复在一个事务中执行。数据库更新失败会回滚并导致启动失败，避免只终结部分记录后继续接受定时任务。
+
+#### 正常链路示例
+
+旧进程留下一个 `RUNNING` Job，其中一篇文档已 `SUCCESS`，一篇仍 `RUNNING`。新进程启动后保留成功文档，把活动文档标为中断失败，把 Job 标为 `FAILED`，计数变为 `total=2/exported=1/failed=1/pending=0/running=0`。下一次 Cron 查询同路径时不再把该 Job 当作活动任务，可以创建新的增量导出 Job；新 Job 仍可复用此前已经完整发布的成功缓存。
+
+#### 异常与边界
+
+- 恢复是“终结后重建”，不是续跑；远端钉钉导出任务和本地 staging 不会自动接续或清理。
+- `updated_at == startupCutoff` 的记录不恢复；严格小于边界避免误伤同一启动过程创建的新 Job。
+- 当前设计以单实例为前提。多个实例共享数据库时，新启动实例可能把另一个存活实例的旧活动 Job 标失败，不能直接用于多实例部署。
+- 恢复仅处理活动 Job 下面的活动文档；终态 Job 下意外残留的活动文档不会被擅自改写，需要作为数据一致性问题单独排查。
+
+#### 如何验证
+
+`DingtalkExportRecoveryServiceTests` 覆盖旧 `PENDING/RUNNING` Job、活动文档终结、终态文档保留、终态 Job 跳过、启动边界之后 Job 跳过和计数重算；`DingtalkExportRecoveryRunnerTests` 验证 Runner 使用构造时刻作为边界；`DingtalkExportMapperTests` 验证查询的状态与严格时间边界。
+
 ## 7. 核心调用链与数据流
 
 ```mermaid
@@ -312,6 +347,7 @@ Content-Type: application/json
 - Job 与文档使用两个独立线程池，防止一个大 Job 完全占用编排线程；队列满后的生产行为尚无专门降级协议。
 - 文档记录每 500 条批量插入；默认交付上限 1000 篇。容量 smoke 只模拟收集、调度和数据库进度，不覆盖真实网络与转换。
 - 单文档有轮询超时、整体超时、有限重试和迟到结果保护；Job 收尾会把过期活跃文档标失败。
+- 启动恢复以最高 `ApplicationRunner` 顺序终结上一 JVM 遗留的活动 Job；启动边界保护本次进程新建任务，恢复事务失败时应用不会带着不完整对账继续启动。
 - 部分文档失败不会抹掉成功结果；Job 以 `PARTIAL_SUCCESS` 明确表达部分成功。
 - 日志用 `jobId`、`dentryUuid`、状态和计数串联；敏感 URL 和凭证不记录。
 - 当前没有 Micrometer 指标、追踪、告警、任务取消、持久化背压和多实例协调。
@@ -381,7 +417,20 @@ Content-Type: application/json
 - 链路与数据：新增查询只读 Job 表；真正创建后仍执行 `create -> INSERT PENDING -> runJob` 原链路，现有状态和缓存契约不变。
 - 自动化测试：2026-08-06 全量 `mvn test` 共 179 个测试，178 通过、1 个容量 smoke 默认跳过。
 - 人工测试：保持一个同路径 Job 为活跃状态，等待定时触发应跳过；Job 进入终态后下次触发应创建新 Job，并由增量 Planner 跳过未变化文档。
-- 影响与限制：没有触发来源字段；陈旧活跃记录超过 Job 超时后不再阻塞新任务，但旧记录不会由该查询修复。
+- 影响与限制：没有触发来源字段；本 Task 当时只允许陈旧记录超时后不再阻塞，后续 2026-08-07 Task 已增加启动恢复来终结上一进程遗留记录。
+
+### Task 2026-08-07：完善钉钉导出中断恢复
+
+- 背景与目标：运行期已有快速失败、单文档超时和 Job 收尾，但 JVM 退出后这些逻辑无法继续执行，数据库可能永久保留假活动状态并让定时同步跳过；目标是在应用启动时把上一进程遗留工作明确终结。
+- 增强前：重启后旧 `PENDING/RUNNING` Job 只能等近期活跃窗口过期，记录本身仍不终结；相同 Wiki 路径的定时同步在窗口内持续跳过。
+- 增强后：启动时一次性把启动边界前的活动 Job 标为 `FAILED/DINGTALK_EXPORT_INTERRUPTED`，只终结其中活动文档并保留已有终态；恢复完成后定时去重继续正常生效。
+- 方案与取舍：选择失败终结而非续跑，因为原线程、Future 和远端轮询上下文不能跨 JVM 恢复；使用 Runner 构造时刻而非恢复执行时刻作为边界，防止启动期间新任务被扫描；未删除定时去重，也未增加数据迁移。
+- 实现步骤：增加专用错误码；为 Job Mapper 增加严格启动边界查询；新增最高优先级 Recovery Runner 和事务 Recovery Service；按文档真实状态重算 Job 计数；补 Service、Runner 和 Mapper 回归测试。
+- 代码改动：`ErrorCode.DINGTALK_EXPORT_INTERRUPTED` 提供稳定诊断码；`DingtalkExportJobMapper.findActiveUpdatedBefore` 和 XML 选择遗留 Job；`DingtalkExportRecoveryRunner` 保存边界并触发；`DingtalkExportRecoveryService` 更新文档和 Job；对应测试验证状态、计数、边界和保留语义。
+- 链路与数据变化：应用启动 -> 查询旧活动 Job -> 终结活动文档 -> 重算并终结 Job -> 定时同步查询近期活动 Job。没有新增表或字段，不修改已发布缓存和长期同步状态。
+- 自动化测试：2026-08-07 使用 Java 21、Maven 3.9.9 运行恢复/Mapper/定时同步 11 个针对性测试全部通过；全量 `mvn test` 共 182 个测试，181 通过、0 失败、0 错误、1 个容量 smoke 默认跳过。
+- 人工测试：在测试库准备一个旧 `RUNNING` Job 和活动文档，停止服务后重启；预期两者出现 `DINGTALK_EXPORT_INTERRUPTED` 且活动计数清零，已有成功文档不变；等待下一次 Cron，预期同路径可创建新 Job。
+- 影响与限制：未调用真实钉钉、未修改生产数据库；不续跑、不清理 staging；明确只支持单实例，共享数据库的多实例需要任务所有权协议。
 
 ## 11. 排障手册
 
@@ -389,7 +438,7 @@ Content-Type: application/json
 | --- | --- | --- | --- | --- |
 | 创建即参数错误 | 路径、目录或操作人为空 | Controller 响应、`WikiPathParser`、配置 | 核对请求和 `DINGTALK_OPERATOR_ID` | 修正后新建 Job |
 | 找不到知识库/目录 | 名称层级错误或操作人无权限 | Resolver WARN、Job `error_code` | 从工作区首段开始逐级核对 | 修正路径或权限 |
-| Job 长期 RUNNING | 文档线程拥塞、远端轮询或超时阈值过大 | Job/Document 表、Scheduler 日志 | 查 `pending_docs/running_docs` 和最早更新时间 | 等待超时或修正配置后重建 |
+| Job 长期 RUNNING | 当前进程仍在执行、线程拥塞、远端轮询或启动恢复未成功 | Job/Document 表、Scheduler 与启动恢复日志 | 查进程启动时间、Job `updated_at`、活动计数和 `DINGTALK_EXPORT_INTERRUPTED` | 当前任务先等超时；确认是旧进程遗留时检查恢复事务和数据库权限后重启 |
 | 同一文档反复导出 | 远端版本变化或缓存校验失败 | Sync State、Planner DEBUG | 核对版本、`local_path`、README、manifest UUID | 恢复完整缓存或重新导出 |
 | 附件不下载 | URL 无受支持扩展、主机/DNS/大小被拒绝 | Worker warning、HttpClient 日志 | 只记录并核对 host、重定向和上限 | 更新精确允许列表或保留原链接 |
 | 缓存发布失败 | staging 不完整、符号链接、跨盘不支持原子移动 | Publisher 异常、目录结构 | 检查 README/manifest、磁盘和挂载 | 清理受管 staging 后重试 |
@@ -403,4 +452,15 @@ Content-Type: application/json
 - 改为对象存储：以 `ImmutableDocumentCachePublisher` 为替换边界，保持“完整校验后发布”和版本不可变契约，再同步修改交付模块的包来源。
 - 增加底层 API 鉴权：不要复用交付客户端路径权限而不分析语义；先确认哪些调用方需要直接导出、如何限制任意输出目录。
 
-已知限制：底层 API 未鉴权；无取消/续跑；本地单实例缓存；无生产指标和真实网络容量基线。触发多实例、高可用或大量并发 Job 需求时，应先重新评估执行器与存储架构。
+已知限制：底层 API 未鉴权；无取消/续跑；启动恢复与本地缓存均为单实例模型；无生产指标和真实网络容量基线。触发多实例、高可用或大量并发 Job 需求时，应先重新评估任务所有权、执行器与存储架构。
+
+## 13. Task 2026-08-10：发布知识库可读目录镜像
+
+- 背景与目标：不可变缓存发布后，`local_path` 指向 `cache/<workspace-hash>/<dentryUuid>/<versionKey>`，适合增量复用和程序读取，但人工无法按钉钉知识库目录浏览。新增 `exported` 镜像，同时保留缓存及数据库契约。
+- 输出结构：`outputDirectory/cache` 仍是唯一规范缓存；`outputDirectory/exported/<workspace>/<folder...>` 是给人查看的最新快照；构建过程使用 `.readable-staging`，替换时短暂使用 `.readable-backup`，工作区锁文件位于 `.readable-locks`。
+- 发布顺序：Worker 完成 -> `ImmutableDocumentCachePublisher` 发布 `SUCCESS` 缓存并更新同步状态 -> 重新读取本 Job 全部文档 -> `ReadableDocumentSnapshotPublisher` 复制 `SUCCESS/SKIPPED` 缓存 -> 替换受管快照范围 -> 结束 Job。可读发布失败会让 Job 进入 `FAILED`，已经发布的不可变缓存保持有效。
+- 路径语义：根知识库任务替换 `exported/<workspace>`；子目录任务只替换 `exported/<workspace>/<configured-folder...>`，保留兄弟子目录和其他知识库。Windows 非法字符经过安全化；可能冲突的名称使用稳定短哈希区分，并记录到报告。
+- 内容与报告：每篇文档复制完整缓存目录，包括 `README.md`、`manifest.json`、`assets`、`attachments` 和 `references`。失败文档不复制旧内容，在发布范围根目录的 `_export-report.json` 记录 UUID、名称、来源路径和错误码，不写可能包含敏感 URL 的原始错误消息。
+- 安全与一致性：发布前重新校验 `local_path` 必须位于 `cache` 且 manifest UUID 匹配；复制时拒绝符号链接和越界路径；同一输出根目录下同一工作区通过进程锁和文件锁串行发布；先完整构建再以备份/恢复方式替换旧快照。
+- 自动化验证：`ReadableDocumentSnapshotPublisherTests` 覆盖根层级、子树替换、`SKIPPED` 复用、失败报告、旧文件清除、缓存不变、越界路径、符号链接、名称冲突和多工作区隔离；编排测试验证发布器接收最新的成功及跳过记录。2026-08-10 全量 `mvn test` 共 189 个测试，188 通过、0 失败、0 错误、1 个容量 smoke 默认跳过。
+- 明确限制：钉钉空目录没有持久化到数据库，因此本 Task 不能恢复空目录；历史版本曾写在 `outputDirectory` 根部的旧可读文件夹不自动删除，只管理新增的 `exported`；`exported` 是最新人工快照，不替代 ZIP 交付和 `local_path`。

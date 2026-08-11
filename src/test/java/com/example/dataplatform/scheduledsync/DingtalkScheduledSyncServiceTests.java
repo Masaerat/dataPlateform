@@ -96,4 +96,35 @@ class DingtalkScheduledSyncServiceTests {
                 .isEqualTo(new com.example.dataplatform.scheduledsync.domain.DingtalkScheduledSyncRunResult(0, 0, 0));
         org.mockito.Mockito.verifyNoInteractions(jobMapper, exportService);
     }
+
+    @Test
+    void keepsAncestorPathAndRetainsDisjointSubtrees() {
+        DingtalkScheduledSyncProperties properties = new DingtalkScheduledSyncProperties();
+        properties.setWikiPaths(List.of(
+                "Workspace/01_Standards",
+                "Workspace",
+                "Other\\Folder A",
+                "Other/Folder B",
+                "Workspace/10_NotPrefix",
+                "Segment/1",
+                "Segment/10"
+        ));
+        DingtalkExportProperties exportProperties = new DingtalkExportProperties();
+        exportProperties.setDeliveryOutputDirectory("E:/delivery-output");
+        when(jobMapper.countRecentActiveByWikiPath(any(), any())).thenReturn(0);
+        when(exportService.create(any())).thenReturn(
+                new DingtalkMarkdownExportCreateResponse("exp_scheduled", DingtalkExportJobStatus.PENDING));
+
+        var service = new DingtalkScheduledSyncService(properties, exportProperties, jobMapper, exportService);
+
+        var result = service.synchronizeConfiguredPaths();
+
+        assertThat(result.submitted()).isEqualTo(5);
+        ArgumentCaptor<DingtalkMarkdownExportCreateRequest> requests =
+                ArgumentCaptor.forClass(DingtalkMarkdownExportCreateRequest.class);
+        verify(exportService, org.mockito.Mockito.times(5)).create(requests.capture());
+        assertThat(requests.getAllValues())
+                .extracting(DingtalkMarkdownExportCreateRequest::getWikiPath)
+                .containsExactly("Workspace", "Other/Folder A", "Other/Folder B", "Segment/1", "Segment/10");
+    }
 }

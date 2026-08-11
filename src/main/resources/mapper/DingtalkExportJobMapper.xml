@@ -46,6 +46,14 @@
         WHERE job_id = #{jobId}
     </select>
 
+    <select id="findActiveUpdatedBefore" resultMap="JobResultMap">
+        SELECT *
+        FROM dingtalk_export_job
+        WHERE status IN ('PENDING', 'RUNNING')
+          AND updated_at &lt; #{updatedBefore}
+        ORDER BY id
+    </select>
+
     <select id="countRecentActiveByWikiPath" resultType="int">
         SELECT COUNT(*)
         FROM dingtalk_export_job

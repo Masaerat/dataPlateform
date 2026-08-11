@@ -117,6 +117,28 @@ class DingtalkExportMapperTests {
     }
 
     @Test
+    void findsOnlyActiveJobsUpdatedBeforeStartupCutoff() {
+        LocalDateTime cutoff = LocalDateTime.parse("2026-08-07T14:00:00");
+        DingtalkExportJob oldPending = newJob("exp_recovery_pending", cutoff.minusMinutes(2));
+        DingtalkExportJob oldRunning = newJob("exp_recovery_running", cutoff.minusMinutes(1));
+        oldRunning.setStatus(DingtalkExportJobStatus.RUNNING);
+        DingtalkExportJob oldSuccess = newJob("exp_recovery_success", cutoff.minusMinutes(3));
+        oldSuccess.setStatus(DingtalkExportJobStatus.SUCCESS);
+        DingtalkExportJob atCutoff = newJob("exp_recovery_at_cutoff", cutoff);
+        DingtalkExportJob freshPending = newJob("exp_recovery_fresh", cutoff.plusSeconds(1));
+
+        jobMapper.insert(oldPending);
+        jobMapper.insert(oldRunning);
+        jobMapper.insert(oldSuccess);
+        jobMapper.insert(atCutoff);
+        jobMapper.insert(freshPending);
+
+        assertThat(jobMapper.findActiveUpdatedBefore(cutoff))
+                .extracting(DingtalkExportJob::getJobId)
+                .containsExactly("exp_recovery_pending", "exp_recovery_running");
+    }
+
+    @Test
     void findsActiveDocumentsStartedBeforeDeadline() {
         LocalDateTime now = LocalDateTime.now();
         DingtalkExportJob job = newJob("exp_mapper_stale", now);
