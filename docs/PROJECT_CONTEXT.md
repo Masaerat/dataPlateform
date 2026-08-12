@@ -6,8 +6,8 @@
 
 - 目标用户：通过后端接口获取钉钉知识库离线文档包或后续文本问答结果的内部系统，以及维护该链路的后端开发者。
 - 解决的问题：统一处理钉钉 Wiki 定时同步、路径定位、异步导出、内容本地化、增量缓存、安全下载、客户端隔离和 ZIP 交付；当前开始建设 exported 快照到文本 RAG 的可调试链路。
-- 最终效果：系统能按指定时段自动同步 Wiki；已授权调用方能获取离线 ZIP；后续文本 RAG 能基于多个知识库给出有来源的答案。当前完成 RAG 快照读取、保守规范化和精确去重，尚不能切块、检索或回答。
-- 当前 MVP：既有导出/交付来源仅支持 `DINGTALK_WIKI` 与 `REFRESH_IF_STALE`；RAG 当前实现纯 Java 全量读取与内存精确去重。
+- 最终效果：系统能按指定时段自动同步 Wiki；已授权调用方能获取离线 ZIP；后续文本 RAG 能基于多个知识库给出有来源的答案。当前完成 RAG 快照读取、保守规范化、精确去重和 Markdown 结构解析，尚未生成最终检索块，也不能检索或回答。
+- 当前 MVP：既有导出/交付来源仅支持 `DINGTALK_WIKI` 与 `REFRESH_IF_STALE`；RAG 当前实现纯 Java 全量读取、内存精确去重和 Markdown AST 结构解析。
 - 明确非目标：RAG 首版暂不做权限/ACL、OCR、图片理解、多模态检索、GraphRAG、Agentic RAG 和前端；既有导出暂不做多文档来源、对象存储、分布式队列、任务取消/续跑、`USE_CACHE` 和 `FORCE_REFRESH`。
 - 完成标准：客户端能创建、查询和下载自己的任务；越权、幂等冲突、过期、超限、危险路径和不安全下载均有确定行为；自动测试通过。
 
@@ -22,9 +22,9 @@
 
 ## 架构事实
 
-- 技术栈：Spring MVC、Jakarta Validation、MyBatis、Flyway、MySQL、Apache HttpClient 5、Springdoc/Knife4j、Lombok、JUnit 5、H2。
+- 技术栈：Spring MVC、Jakarta Validation、MyBatis、Flyway、MySQL、Apache HttpClient 5、Springdoc/Knife4j、Lombok、flexmark、JUnit 5、H2。
 - 大模块：`scheduledsync` 负责按时创建同步 Job；`dingtalk` 负责把远端 Wiki 变成本地缓存和 exported 快照；`documentdelivery` 负责把缓存安全交付给外部客户端；`rag` 逐步把 exported 转为可检索、可回答的文本知识。
-- 依赖方向：`scheduledsync` 和 `documentdelivery` 都调用 `dingtalk`；`rag` 只读取 `dingtalk` 产出的 exported 文件契约，不反向调用导出服务。RAG 内部规划为 ingestion -> processing（规范化/去重已实现，切块未实现）-> index -> retrieval -> rerank -> answer -> evaluation。
+- 依赖方向：`scheduledsync` 和 `documentdelivery` 都调用 `dingtalk`；`rag` 只读取 `dingtalk` 产出的 exported 文件契约，不反向调用导出服务。RAG 内部规划为 ingestion -> processing（规范化/去重、结构解析已实现；token 尺寸控制未实现）-> index -> retrieval -> rerank -> answer -> evaluation。
 - 关键决策：客户端级数据隔离；幂等唯一键 `(client_id,idempotency_key)`；文档缓存通过 staging 原子发布；ZIP 只读取受信导出记录并限制路径和大小；单实例启动时统一终结上一 JVM 遗留的活动导出 Job 和文档。
 - 扩展边界：`DingtalkClient`、`DocumentPathResolveService`、`DocumentPackageService` 分别隔离外部 API、来源解析和打包实现。
 
@@ -35,23 +35,23 @@
 | 钉钉文档导出 | 路径发现、收集、导出、转换、增量缓存、安全下载、进度和启动恢复 | 已实现；自动测试覆盖，真实租户待验收 | 钉钉 OpenAPI、MyBatis、本地文件 | `docs/modules/01-dingtalk-export.md` | 真实租户联调与生产容量基线 |
 | 文档交付 | 客户端鉴权、路径授权、幂等、导出编排、ZIP、下载、清理和恢复 | 已实现；自动测试覆盖，真实客户端待验收 | 钉钉导出模块、MyBatis、本地文件 | `docs/modules/02-document-delivery.md` | 真实客户端端到端验收 |
 | 定时同步 | Cron/时区触发、多 Wiki 路径提交、近期活跃 Job 去重和失败隔离 | 配置驱动 MVP 已实现；真实时钟和租户待验收 | Spring 调度、钉钉导出模块、Job Mapper | `docs/modules/03-scheduled-sync.md` | 真实环境定时触发验收 |
-| 文本 RAG | 读取 exported，后续负责处理、索引、混合召回、精排、回答和评测 | Task 1、Task 2 规范化与精确去重已实现并验收；其余未实现 | 本地 exported；后续 Lucene 与模型适配器 | `docs/modules/04-rag.md` | 单独规划并审批下一个小 Task |
+| 文本 RAG | 读取 exported，后续负责处理、索引、混合召回、精排、回答和评测 | Task 1/2/3 已实现并验收；其余未实现 | 本地 exported、flexmark；后续 Lucene 与模型适配器 | `docs/modules/04-rag.md` | 规划并审批下一个小 Task |
 
 共享 `common`、`component` 和 `config` 不是独立业务大模块；其实现按主要使用方记录在上述三份文档中。
 
 ## 当前工作
 
-- 当前里程碑：文本 RAG 分模块开发，已经建立 ingestion 边界和 processing 的规范文档边界。
-- 当前 Task：2026-08-12 RAG Task 2 已实现、验证并经用户验收；没有开始切块或索引。
-- 所属大模块：文本 RAG，方法位于 `rag.component`，只承载数据的 record 位于 `rag.domain.internal`。
-- 验收标准：只删除一个开头 BOM 并统一换行；其他 Markdown 原样保留；只合并规范化后全文相同的正文；来源不丢失；主来源和输出顺序稳定。
-- 允许范围：RAG component/domain 纯 Java 代码、单元测试、真实 exported 只读 smoke、RAG 模块文档与项目事实；没有修改配置、数据库、接口、依赖或既有业务模块。
-- 明确不做：模糊/语义去重、切块、Lucene、Embedding、检索、精排、回答、评测、增量状态、HTTP、Spring 配置、权限、OCR/图片和多模态。
-- 当前已完成：`RagDocumentCanonicalizer.canonicalize(List<RagSourceDocument>)`、三个独立结果 record、规范化 SHA-256、摘要后全文复核、来源稳定排序和全局统计。
-- 当前验证结果：Task 2 单元测试 13/13 通过；Task 1 + Task 2 真实语料联合测试 21/21 通过，结果为输入 459、规范文档 378、重复出现 81、来源 459、覆盖失败 20、扫描 issue 0；完整 `mvn test` 共 210 个测试，207 通过、0 失败、0 错误、3 个条件 smoke 跳过。
-- 必须保持：Task 1 仍保留所有原始出现位置；Task 2 不折叠 Markdown 空白或结构；相同 UUID 不作为合并依据；不同 UUID 的相同正文允许合并；所有不同来源可追溯。
-- 下一步：Task 2 提交后停止；下一个小 Task 需要重新提交计划和执行申请。
-- 前置条件：后续切块应消费 `RagCanonicalizationResult.documents()`，不应重新遍历 exported、解析 manifest 或重复实现去重。
+- 当前里程碑：文本 RAG 分模块开发，已经建立 ingestion、规范文档和 Markdown 结构地图三层边界。
+- 当前 Task：2026-08-12 RAG Task 3 已实现、完成自动验证并经用户验收；没有开始 token 切块或索引。
+- 所属大模块：文本 RAG，解析方法位于 `rag.component`，结构数据 record 位于 `rag.domain.internal`，块类型位于 `rag.domain.enums`。
+- 验收标准：识别标题层级和主要 Markdown 块；代码伪标题不误判；章节/块保留字符区间；全部正文逐字符无损；结果和 ID 稳定。
+- 允许范围：`pom.xml` 的 Markdown 解析依赖、RAG component/domain 纯 Java 代码、单元测试、真实 exported 只读 smoke、RAG 模块文档与项目事实；没有修改配置、数据库、接口或既有业务模块。
+- 明确不做：token 计算、最大块长度、overlap、超长块拆分、Lucene、Embedding、检索、精排、回答、评测、增量状态、HTTP、Spring 配置、权限、OCR/图片和多模态。
+- 当前已完成：`RagMarkdownSegmenter.segment(List<RagCanonicalDocument>)`、五个独立结构结果 record/enum、flexmark AST 与表格解析、标题路径、稳定 ID、连续字符区间和无损统计。
+- 当前验证结果：Task 3 规则测试 10/10 通过；Task 1→2→3 真实语料联合测试 32/32 通过，378 篇规范文档得到 3,398 个章节和 21,899 个块且全文零丢失；完整 `mvn test` 共 221 个测试，217 通过、0 失败、0 错误、4 个条件 smoke 跳过。
+- 必须保持：来源继续由规范文档承载；Task 3 不重写 Markdown；空白和未分类字符不丢；结构块不是最终检索 chunk；同一输入输出顺序和 ID 稳定。
+- 下一步：Task 3 提交后规划下一个小 Task；未获新 Task 审批前不实现 token 切块、索引或模型调用。
+- 前置条件：后续尺寸控制应消费 `RagSegmentationResult.documents()`，不应重新解析 exported、重复去重或用正则重建 Markdown 结构。
 
 ## 已完成 Task 索引
 
@@ -70,6 +70,7 @@
 | 2026-08-10 知识库可读目录镜像 | 钉钉导出、定时同步 | 保留不可变缓存并发布按知识库层级组织的 `exported` 快照，折叠重叠定时路径 | 188 通过、1 跳过 | `docs/modules/01-dingtalk-export.md`、`docs/modules/03-scheduled-sync.md` |
 | 2026-08-11 RAG Task 1：快照读取 | 文本 RAG | 多知识库 exported 全量读取为统一 Java 对象，保留引用与源覆盖失败并隔离局部坏文档 | 全量 194 通过、2 跳过；真实快照 459/20/0 | `docs/modules/04-rag.md` |
 | 2026-08-12 RAG Task 2：规范化与精确去重 | 文本 RAG | 保守统一 BOM/换行并全局合并完全相同正文，保留全部不同来源和稳定主来源 | 单元 13/13；真实联合 21/21、459/378/81/459 | `docs/modules/04-rag.md` |
+| 2026-08-12 RAG Task 3：Markdown 结构解析 | 文本 RAG | 将规范文档无损解析为标题路径、章节、结构块和原文字符区间 | 规则 10/10；真实 378/3398/21899，正文零丢失 | `docs/modules/04-rag.md` |
 
 ## 用户决定
 
@@ -87,6 +88,8 @@
 | RAG Task 1 代码结构 | 单一 `RagSnapshotReader` + `rag.domain`，不创建 `Service/Impl` | 当前没有 Controller 且只有一个文件系统实现；异常机制复用 common，RAG 专属扫描结果不进入 common |
 | RAG Task 2 去重边界 | 只删除一个开头 BOM、统一换行，并以规范化 SHA-256 + 全文相等合并 | 保留 Markdown 结构，避免清洗和相似度规则干扰后续效果调试；哈希碰撞也不会误合并 |
 | RAG Task 2 主来源 | 顶层优先，其次引用深度，再按知识库、路径、UUID 和稳定补充字段排序 | 同一正文可跨知识库和路径出现，需要确定性展示来源，同时保留全部来源 |
+| RAG Task 3 与最终切块分离 | 先用 flexmark 建结构地图，后续再按确定的 Embedding tokenizer 控制尺寸 | 当前模型未定；避免固定字符切断表格/代码，也避免换模型时重写 Markdown 解析 |
+| RAG Task 3 无损边界 | 原文字符区间切片，空白/未知间隙也成为块 | flexmark 用于识别语法而不是重新渲染，确保所有 Markdown 字符可追溯 |
 
 ## 风险与技术债
 
@@ -101,15 +104,18 @@
 | 定时同步仅适合单实例 | 多实例同时到点时，查询和插入之间存在重复 Job 窗口 | MVP 限制 | 多实例部署前引入数据库抢占或持久化调度器 |
 | 导出启动恢复仅适合单实例 | 新实例会把共享数据库中启动边界前的活动 Job 视为上一 JVM 遗留任务，可能误伤其他仍存活实例 | 明确部署约束 | 多实例部署前增加实例所有权、心跳和抢占协议 |
 | 定时计划由配置管理 | 修改需重启，停机错过不补跑，无独立运行历史和告警 | MVP 限制 | 出现在线管理或审计需求后增加计划/运行表与管理 API |
-| RAG 当前只到规范化与精确去重 | 尚不能切块、索引、检索或回答 | Task 2 边界 | 用户验收后逐个审批后续小 Task |
+| RAG 当前只到 Markdown 结构解析 | 尚未按模型 token 生成最终 chunk，也不能索引、检索或回答 | Task 3 边界 | 用户验收后逐个审批后续小 Task |
 | RAG 全量扫描 | 每次重新读取所有 Markdown，尚无增量状态 | 当前每库 300–1000 篇可接受，未做生产性能基线 | 索引版本与提交一致性明确后再设计增量 |
 | RAG 全量内存去重 | 同一次处理会持有输入正文、规范化正文和分组；超大语料会提高峰值内存 | 当前每库 300–1000 篇短文档，真实 459 篇已验证 | 规模明显增长后基于生产基线设计分批或增量处理 |
+| RAG 全量 AST 解析 | 规范正文、AST、章节和块原文同时占用内存；复杂大文档节点较多 | 真实 378 篇、最长约 39K 字符已验证，未测 1000 篇峰值内存 | 最终索引链路确定后做容量基线，必要时逐文档处理并及时释放 AST |
 | 文本 RAG 忽略图片语义 | Markdown 图片链接可留在正文，但图片内容不可检索 | 用户确认暂缓 OCR/图片模块 | 后续单独设计多模态 ingestion，不混入文本 Task |
 
 ## 验证状态
 
 - Task 2 定向验证：2026-08-12 使用 Java 21 和 Maven 3.9.9 运行规范化单元测试 13/13 通过；启用真实 exported 后联合测试 21/21 通过，读取结果 459/20/0，规范化结果 459 个输入、378 个规范文档、81 个重复出现、459 个来源。
 - 最近完整回归：2026-08-12 使用 Java 21 和 Maven 3.9.9 运行 `mvn test`，共 210 个测试，207 通过、0 失败、0 错误、3 个条件 smoke 跳过；其中两个真实 RAG smoke 因未传路径而按设计跳过，已由上面的定向命令单独启用验证。
+- Task 3 定向验证：2026-08-12 使用 Java 21 和 Maven 3.8.6 运行规则测试 10/10 通过；启用真实 exported 后 Task 1→2→3 联合测试 32/32 通过，结构结果为 378 篇文档、3,398 个章节、21,899 个块且正文零丢失。
+- 最近完整回归：2026-08-12 使用 Java 21 和 Maven 3.8.6 运行 `mvn test`，共 221 个测试，217 通过、0 失败、0 错误、4 个条件 smoke 跳过；三个真实 RAG smoke 未传路径时按设计跳过，已由上面的真实联合测试单独启用验证。
 - 容量命令：`mvn -Dsmoke.enabled=true -Dsmoke.doc-count=1000 -Dtest=DingtalkExportCapacitySmokeTests test`。
 - 尚未验证：真实钉钉端到端、生产 MySQL 与磁盘、多实例并发、真实网络故障、生产性能基线。
 - 人工验收：仓库中没有可证明已经完成的真实环境验收记录。
@@ -118,10 +124,10 @@
 
 - 入口：`README.md`、`pom.xml`、`src/main/resources/application.yml`。
 - 当前 Task 文档：`docs/modules/04-rag.md`；上游 exported 契约见 `docs/modules/01-dingtalk-export.md`，既有交付与定时模块分别见 `docs/modules/02-document-delivery.md`、`docs/modules/03-scheduled-sync.md`。
-- 关键代码：当前 RAG Task 见 `RagSnapshotReader`、`RagSnapshotScanResult`、`RagDocumentCanonicalizer` 与 `RagCanonicalizationResult`；既有链路见 `ReadableDocumentSnapshotPublisher`、`DingtalkMarkdownExportServiceImpl`、`DingtalkScheduledSyncService`、`DingtalkExportRecoveryService`、`DingtalkDocumentExportWorker`、`DocumentDeliveryServiceImpl`。
+- 关键代码：当前 RAG Task 见 `RagSnapshotReader`、`RagDocumentCanonicalizer`、`RagMarkdownSegmenter` 及各自结果对象；既有链路见 `ReadableDocumentSnapshotPublisher`、`DingtalkMarkdownExportServiceImpl`、`DingtalkScheduledSyncService`、`DingtalkExportRecoveryService`、`DingtalkDocumentExportWorker`、`DocumentDeliveryServiceImpl`。
 - 数据：`src/main/resources/db/migration/V1__*.sql` 至 `V9__*.sql`、`src/main/resources/mapper/*.xml`。
 - 测试：`src/test/java/com/example/dataplatform`。
-- 下一步前确认：Task 2 已验收；之后只提交下一个小 Task 计划，不自动实现切块、索引或模型调用；任何真实外部调用仍需单独确认。
+- 下一步前确认：Task 3 已验收；之后只提交下一个小 Task 计划，不自动实现 token 切块、索引或模型调用；任何真实外部调用仍需单独确认。
 
 ## 2026-08-10 可读目录镜像事实
 

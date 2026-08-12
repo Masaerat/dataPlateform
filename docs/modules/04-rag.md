@@ -9,7 +9,8 @@
   -> dingtalk 导出与 exported 快照
   -> RAG ingestion 快照读取（Task 1 已实现）
   -> rag.processing 保守规范化与精确去重（Task 2 已实现）
-  -> rag.processing 自适应切块（未实现）
+  -> rag.processing Markdown 结构解析（Task 3 已实现）
+  -> rag.processing token 尺寸控制与最终切块（未实现）
   -> rag.index BM25 与向量索引（未实现）
   -> rag.retrieval 混合召回（未实现）
   -> rag.rerank 精排（未实现）
@@ -17,7 +18,7 @@
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 的第一步则把多个出现位置收敛成不重复的规范文档。代码没有为了这两个纯 Java 操作硬建 `Service/Impl`：`rag.component.RagSnapshotReader` 负责读取，`rag.component.RagDocumentCanonicalizer` 负责规范化和精确去重，`rag.domain` 单独保存数据契约。后续切块只需要接收规范文档，不需要再次理解 `README.md` 在哪里、`manifest.json` 有哪些字段、`references` 表示什么或同一正文为什么出现在多个位置。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。后续最终切块只需要接收结构化文档，不需要再次理解 exported、重复来源或 Markdown 语法。
 
 ## 2. 当前范围
 
@@ -39,7 +40,16 @@ Task 2 在内存中处理 Task 1 返回的 `List<RagSourceDocument>`：
 - 合并依据是正文而不是 UUID：不同 UUID 的相同正文会合并，同一 UUID 的不同正文不会合并。
 - 合并后保留所有不同来源，并确定一个稳定的主来源供后续引用展示。
 
-当前明确不负责：进一步清洗、模糊或语义去重、切块、Lucene、Embedding、向量检索、数据库状态、增量索引、HTTP 接口、Spring Bean 配置、权限、OCR、图片理解和回答生成。因为当前都是直接调用的纯 Java 能力，也没有 Controller，所以没有创建 service 接口、Impl 包或 HTTP 结果包装。
+Task 3 在内存中处理 Task 2 返回的 `List<RagCanonicalDocument>`：
+
+- 用 Markdown AST 识别 ATX/Setext 标题、段落、列表、引用、表格、围栏/缩进代码、HTML 和分隔线。
+- 根据标题级别建立 `headingPath`，例如 `系统部署 > Linux > Docker`。
+- 每个章节和块保存原文字符区间与原始 Markdown，不重新渲染正文。
+- AST 节点之间的空白显式保存为 `BLANK_LINES`；解析器未分类但真实存在的字符保存为 `OTHER`。
+- 空文档和无标题文档也产生确定结果；文档、章节和块输出顺序与 ID 稳定。
+- 所有章节可逐字符拼回整篇正文，所有块可逐字符拼回所属章节。
+
+当前明确不负责：token 数量、最大块长度、overlap、超长块拆分、进一步清洗、模糊或语义去重、Lucene、Embedding、向量检索、数据库状态、增量索引、HTTP 接口、Spring Bean 配置、权限、OCR、图片理解和回答生成。因为当前都是直接调用的纯 Java 能力，也没有 Controller，所以没有创建 service 接口、Impl 包或 HTTP 结果包装。
 
 ## 3. exported 目录怎样被解释
 
@@ -127,6 +137,20 @@ Task 2 新增三个位于 `rag/domain/internal` 的纯数据 record：
 
 `duplicateOccurrences` 始终等于 `inputOccurrences - canonicalDocuments`。所有 record 都在构造时检查必填字段和计数关系，并对列表做防御性复制。规范文档至少有一个来源，`primarySource` 必须同时存在于 `sources` 中。
 
+### 4.6 Task 3 的数据对象
+
+Task 3 新增四个纯数据 record 和一个枚举：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagSegmentedDocument` | 保存原始 `RagCanonicalDocument` 和解析后的章节；来源仍通过规范文档访问，不重复复制 |
+| `RagMarkdownSection` | 保存章节稳定 ID、文档 ID、顺序、标题路径、起止字符位置、原始 Markdown 和结构块 |
+| `RagMarkdownBlock` | 保存块稳定 ID、章节内顺序、类型、起止字符位置和原始 Markdown |
+| `RagSegmentationResult` | 保存结构化文档列表和输入文档、输出文档、章节、块的统计数 |
+| `RagMarkdownBlockType` | 区分标题、段落、列表、引用、表格、两类代码、HTML、分隔线、空白和其他内容 |
+
+`RagMarkdownBlockType` 的值为 `HEADING`、`PARAGRAPH`、`LIST`、`BLOCK_QUOTE`、`TABLE`、`FENCED_CODE`、`INDENTED_CODE`、`HTML`、`THEMATIC_BREAK`、`BLANK_LINES` 和 `OTHER`。所有结果列表不可修改。章节和块 ID 使用文档 ID、区间、顺序等稳定字段计算 SHA-256；同一输入重复解析得到相同 ID。
+
 ## 5. 代码入口与执行顺序
 
 入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
@@ -167,11 +191,28 @@ RagCanonicalizationResult result = new RagDocumentCanonicalizer()
 6. 主来源依次优先选择顶层文档、引用深度更浅的文档，再比较 `workspaceKey`、`relativePath`、`dentryUuid` 和其余稳定字段。
 7. 规范文档按内容哈希和全文稳定排序，返回计数与不可变结果。
 
+Task 3 的直接调用方式是：
+
+```java
+RagSegmentationResult result = new RagMarkdownSegmenter()
+        .segment(canonicalResult.documents());
+```
+
+`segment` 按以下顺序执行：
+
+1. 校验输入列表，按 `documentId` 和正文稳定排序；空列表返回 0 项统计。
+2. 使用 flexmark 0.64.8 和表格扩展把规范化 Markdown 解析为 AST。AST 是按 Markdown 语法组织的树，代码围栏中的 `#` 不会被当作标题。
+3. 读取顶层节点，以标题的原始起始位置建立章节边界；标题前有正文时建立空标题路径的前言章节，没有标题时整篇只有一个章节。
+4. 用“标题级别 + 标题文本”栈建立 `headingPath`。新标题出现时移除级别大于等于它的旧标题，因此从 `###` 回到 `##` 时不会错误嵌套。
+5. 在每个章节内按 AST 顶层节点建立结构块；节点间空白或未分类字符也形成块，保证字符区间连续、不重叠。
+6. `rawMarkdown` 始终通过 `normalizedMarkdown.substring(startOffset, endOffset)` 取得，不使用 Markdown 渲染器重建文本。
+7. 汇总章节和块数量，返回不可变结果。Task 3 不根据尺寸合并或拆开结构块。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
 
-当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描和全量内存规范化，没有文件时间戳缓存、数据库增量状态或流式分批去重。用户当前每个知识库约 300 到 1,000 篇短文档，这个实现优先保持简单和可调试；若未来真实规模使峰值内存成为问题，再基于索引版本和提交一致性设计增量或分批处理。
+当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描、全量内存规范化和 AST 结构解析，没有文件时间戳缓存、数据库增量状态或流式分批处理。结构结果会同时引用规范文档并保存章节/块原文，峰值内存随正文和 AST 节点数量增长。用户当前每个知识库约 300 到 1,000 篇文档，真实 378 篇规范文档已验证；若未来规模明显增长，再根据生产内存基线设计分批或增量处理。
 
 ## 7. 自动化与人工验证
 
@@ -189,6 +230,10 @@ RagCanonicalizationResult result = new RagDocumentCanonicalizer()
 `RagSnapshotRealCorpusSmokeTests` 默认跳过，传入 `rag.snapshot.root` 才读取真实快照。2026-08-11 对 `C:\Users\Administrator\Desktop\output\exported` 的只读结果为：459 个文档出现位置、20 条源覆盖失败、0 条扫描 issue。
 
 `RagDocumentCanonicalizerTests` 的 13 个测试覆盖：空输入；BOM 与三种换行；Markdown 结构和尾随空格原样保留；相同或不同 UUID 的精确内容合并；相似内容不合并；主来源排序；输入顺序不影响结果；来源去重；集合不可修改；空输入元素拒绝。`RagCanonicalizationRealCorpusSmokeTests` 使用同一个 `rag.snapshot.root`，2026-08-12 的真实结果为 459 个输入出现位置、378 个规范文档、81 个重复出现位置、459 个保留来源。
+
+`RagMarkdownSegmenterTests` 的 10 个测试覆盖：标题前正文；ATX 和 Setext 标题路径；不规则标题级别回退；代码块里的伪标题；表格与围栏代码保持完整；列表、引用、HTML、缩进代码和分隔线分类；无标题和空文档；稳定输出；不可变集合；空值拒绝。每个用例都检查章节拼回文档、块拼回章节，并检查字符区间连续且等于原文切片。
+
+`RagMarkdownSegmentationRealCorpusSmokeTests` 默认跳过，传入 `rag.snapshot.root` 才串联 Task 1、2、3。2026-08-12 对真实快照的结果为：378 篇规范文档全部解析成功，得到 3,398 个章节和 21,899 个原始结构块；每篇文档都通过逐字符无损断言。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -215,3 +260,17 @@ RagCanonicalizationResult result = new RagDocumentCanonicalizer()
 - 兼容性与限制：没有修改 exported、Task 1 契约、配置、数据库、HTTP 或其他业务模块。当前是全量内存处理，只做精确正文去重；图片链接会保留，但图片内容仍不可检索。
 - 人工验证：设置 `-Drag.snapshot.root=<exported 根目录>` 运行两个真实 smoke；观察控制台的 `input/canonical/duplicates/sources`，并确认 `input = canonical + duplicates` 且 `sources` 等于需要保留的不同来源数。失败时先看 Task 1 的 issues/coverageFailures，再检查规范化测试是否失败；整个过程只读，无需清理数据。
 - 后续边界：Task 2 已在真实快照和完整回归均通过后由用户验收。本 Task 没有实现切块、索引、检索或模型调用，也不自动进入下一 Task。
+
+## 10. Task 3 实现记录：Markdown 结构解析
+
+- 背景：真实 378 篇规范文档中有 248 篇标题、95 篇围栏代码和 252 篇表格，最长正文约 39,188 字符。若直接按固定字符切分，标题可能与正文分离，表格和代码可能从中间断开。
+- 目标与验收：把规范文档变成带标题路径、结构类型和原文位置的章节/块地图；不设置最终 chunk 尺寸；全部正文逐字符无损且结果稳定。
+- 方案取舍：采用成熟 flexmark AST 和表格扩展，不用正则手写 Markdown 语法。没有在本 Task 引入模型 tokenizer，因为 Embedding 模型尚未确定；把“理解结构”和“控制 token 尺寸”分开，后续换模型不需要重写解析器。
+- 关键实现：`rag/component/RagMarkdownSegmenter` 提供单一 `segment` 方法；`rag/domain/internal` 保存结构结果；`rag/domain/enums/RagMarkdownBlockType` 保存块类型。没有新增 Service/Impl、Controller、Spring Bean、配置或数据库。
+- 数据流：`RagCanonicalizationResult.documents()` 进入解析器；每篇正文由 flexmark 建立 AST；标题形成章节边界与标题栈；顶层 AST 节点形成块；间隙形成 `BLANK_LINES/OTHER`；最终返回 `RagSegmentationResult`。
+- 无损与稳定性：章节和块只用原文字符区间切片，不重新渲染。测试要求区间从 0 连续覆盖到全文末尾、互不重叠；输入顺序变化不影响文档顺序和稳定 ID。
+- 异常与边界：空输入合法；空文档保留一个空章节；输入列表或元素为空立即拒绝。flexmark 对合法字符串提供 AST，未识别内容通过字符间隙保留，不会静默删除。
+- 自动化证据：规则测试 10/10 通过；Task 1→2→3 真实链路 32 个测试通过，其中 378 篇文档解析为 3,398 个章节、21,899 个块且正文零丢失；完整 `mvn test` 共 221 个测试，217 通过、0 失败、0 错误、4 个条件 smoke 跳过。
+- 兼容性与限制：新增 flexmark 0.64.8 及表格扩展；没有修改 Task 1/2 契约、exported、配置、数据库或其他业务模块。当前结果不是最终检索 chunk，结构块仍可能超过未来模型的 token 上限。
+- 人工验证：设置 `-Drag.snapshot.root=<exported 根目录>` 运行 `RagMarkdownSegmenterTests,RagMarkdownSegmentationRealCorpusSmokeTests`；预期 378/3398/21899 且 `BUILD SUCCESS`。可在 Debug 中抽查 `headingPath`、块类型和字符区间；测试只读快照，无需清理。
+- 后续边界：Task 3 已经用户验收。token 计算、尺寸控制、overlap 和超长结构拆分必须作为新的小 Task 单独规划并审批。
