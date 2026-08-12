@@ -8,7 +8,8 @@
 钉钉 Wiki
   -> dingtalk 导出与 exported 快照
   -> RAG ingestion 快照读取（Task 1 已实现）
-  -> rag.processing 清洗、去重与自适应切块（未实现）
+  -> rag.processing 保守规范化与精确去重（Task 2 已实现）
+  -> rag.processing 自适应切块（未实现）
   -> rag.index BM25 与向量索引（未实现）
   -> rag.retrieval 混合召回（未实现）
   -> rag.rerank 精排（未实现）
@@ -16,11 +17,11 @@
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界。代码没有为了这个边界硬建 `Service/Impl`：`rag.component.RagSnapshotReader` 直接提供读取方法，`rag.domain` 单独保存数据契约。后续模块只依赖结果对象，不需要再次理解 `README.md` 在哪里、`manifest.json` 有哪些字段、`references` 表示什么或某一篇文件损坏后怎样继续。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 的第一步则把多个出现位置收敛成不重复的规范文档。代码没有为了这两个纯 Java 操作硬建 `Service/Impl`：`rag.component.RagSnapshotReader` 负责读取，`rag.component.RagDocumentCanonicalizer` 负责规范化和精确去重，`rag.domain` 单独保存数据契约。后续切块只需要接收规范文档，不需要再次理解 `README.md` 在哪里、`manifest.json` 有哪些字段、`references` 表示什么或同一正文为什么出现在多个位置。
 
 ## 2. 当前范围
 
-Task 1 只实现只读 ingestion：
+Task 1 实现只读 ingestion：
 
 - 输入是包含多个知识库目录的 `exported` 根目录。
 - 每个知识库目录的物理名称是稳定的 `workspaceKey`；报告里的 `workspaceName` 是展示名称。
@@ -30,7 +31,15 @@ Task 1 只实现只读 ingestion：
 - `_export-report.json` 中的 `failedDocuments` 转换为结构化的源覆盖缺口。
 - 单篇坏文档被跳过并产生 `RagSnapshotIssue`，其他文档继续读取。
 
-当前明确不负责：清洗、去重、切块、Lucene、Embedding、向量检索、数据库状态、增量索引、HTTP 接口、Spring Bean 配置、权限、OCR、图片理解和回答生成。因为目前只有一个文件系统实现，也没有 Controller，所以没有创建 service 接口、Impl 包或 HTTP 结果包装。
+Task 2 在内存中处理 Task 1 返回的 `List<RagSourceDocument>`：
+
+- 只删除正文开头的一个 BOM，并把 `CRLF` 或单独 `CR` 统一成 `LF`。
+- HTML、表格、代码块、图片链接、标题、空行、尾随空格和其他 Markdown 内容原样保留。
+- 对规范化后的 UTF-8 文本计算 SHA-256，只有哈希相同且全文也相同才合并。
+- 合并依据是正文而不是 UUID：不同 UUID 的相同正文会合并，同一 UUID 的不同正文不会合并。
+- 合并后保留所有不同来源，并确定一个稳定的主来源供后续引用展示。
+
+当前明确不负责：进一步清洗、模糊或语义去重、切块、Lucene、Embedding、向量检索、数据库状态、增量索引、HTTP 接口、Spring Bean 配置、权限、OCR、图片理解和回答生成。因为当前都是直接调用的纯 Java 能力，也没有 Controller，所以没有创建 service 接口、Impl 包或 HTTP 结果包装。
 
 ## 3. exported 目录怎样被解释
 
@@ -82,7 +91,7 @@ exported/
 | `sourceWarnings` | `manifest.json` 的 `warnings` 字符串列表 |
 | `sourceDirectory` | 本次读取所对应的绝对物理目录，供排障和后续读取同目录资源使用 |
 
-对象列表不可修改，`sourceWarnings` 也会防御性复制。ingestion 不根据 `contentHash` 去重：相同内容位于不同路径或不同知识库时会产生多个对象。是否合并以及哪个对象作为规范版本属于后续 `processing` 的职责。
+对象列表不可修改，`sourceWarnings` 也会防御性复制。ingestion 不根据 `contentHash` 去重：相同内容位于不同路径或不同知识库时仍产生多个对象，随后才由 `RagDocumentCanonicalizer` 合并。这个边界使读取数量能够反映快照真实出现位置，去重数量也能单独观测。
 
 ### 4.2 `RagSourceCoverageFailure`
 
@@ -106,6 +115,18 @@ issue 表示读取快照时发生的局部问题。`RagSnapshotIssueCode` 当前
 
 一次扫描返回三组不可修改列表：`documents`、`coverageFailures` 和 `issues`。三组结果都按知识库与路径确定性排序，因此同一快照重复扫描不会因为文件系统枚举顺序不同而改变后续索引输入顺序。
 
+### 4.5 Task 2 的数据对象
+
+Task 2 新增三个位于 `rag/domain/internal` 的纯数据 record：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagDocumentSource` | 保存规范文档的一个来源位置；不重复保存 Markdown，只保留知识库、UUID、路径、引用关系、warnings、物理目录和 Task 1 原始内容哈希 |
+| `RagCanonicalDocument` | 保存规范化 Markdown、规范化内容哈希、主来源和全部不同来源；当前 `documentId` 等于规范化内容哈希 |
+| `RagCanonicalizationResult` | 保存规范文档不可变列表，以及输入出现数、规范文档数和重复出现数 |
+
+`duplicateOccurrences` 始终等于 `inputOccurrences - canonicalDocuments`。所有 record 都在构造时检查必填字段和计数关系，并对列表做防御性复制。规范文档至少有一个来源，`primarySource` 必须同时存在于 `sources` 中。
+
 ## 5. 代码入口与执行顺序
 
 入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
@@ -128,11 +149,29 @@ RagSnapshotScanResult result = reader.scan(Path.of("C:/exports/exported"));
 
 扫描过程不创建文件、不写数据库、不修改 exported，也不会持有遍历流或文件句柄到方法返回之后。
 
+完成扫描后，Task 2 的直接调用方式是：
+
+```java
+RagSnapshotScanResult scanResult = reader.scan(Path.of("C:/exports/exported"));
+RagCanonicalizationResult result = new RagDocumentCanonicalizer()
+        .canonicalize(scanResult.documents());
+```
+
+`canonicalize` 按以下顺序执行：
+
+1. 校验输入列表及其中元素非空；空列表返回四项均为空或 0 的结果。
+2. 对每篇 Markdown 删除最多一个开头 BOM，再统一换行符；除此之外不修改任何字符。
+3. 用 JDK `MessageDigest` 对规范化 UTF-8 字节计算小写 SHA-256。
+4. 先按哈希定位候选组，再比较完整规范化字符串；因此即使出现 SHA-256 碰撞，不同全文也不会被错误合并。
+5. 把每个原始出现位置转换为 `RagDocumentSource`，相同规范正文下的来源统一排序并移除完全相同的来源记录。
+6. 主来源依次优先选择顶层文档、引用深度更浅的文档，再比较 `workspaceKey`、`relativePath`、`dentryUuid` 和其余稳定字段。
+7. 规范文档按内容哈希和全文稳定排序，返回计数与不可变结果。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
 
-当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描，没有文件时间戳缓存或数据库增量状态。用户当前每个知识库约 300 到 1,000 篇短文档，这个实现优先保持简单和可调试；增量扫描留到索引模块能够定义版本与提交一致性之后再做。
+当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描和全量内存规范化，没有文件时间戳缓存、数据库增量状态或流式分批去重。用户当前每个知识库约 300 到 1,000 篇短文档，这个实现优先保持简单和可调试；若未来真实规模使峰值内存成为问题，再基于索引版本和提交一致性设计增量或分批处理。
 
 ## 7. 自动化与人工验证
 
@@ -149,6 +188,8 @@ RagSnapshotScanResult result = reader.scan(Path.of("C:/exports/exported"));
 
 `RagSnapshotRealCorpusSmokeTests` 默认跳过，传入 `rag.snapshot.root` 才读取真实快照。2026-08-11 对 `C:\Users\Administrator\Desktop\output\exported` 的只读结果为：459 个文档出现位置、20 条源覆盖失败、0 条扫描 issue。
 
+`RagDocumentCanonicalizerTests` 的 13 个测试覆盖：空输入；BOM 与三种换行；Markdown 结构和尾随空格原样保留；相同或不同 UUID 的精确内容合并；相似内容不合并；主来源排序；输入顺序不影响结果；来源去重；集合不可修改；空输入元素拒绝。`RagCanonicalizationRealCorpusSmokeTests` 使用同一个 `rag.snapshot.root`，2026-08-12 的真实结果为 459 个输入出现位置、378 个规范文档、81 个重复出现位置、459 个保留来源。
+
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
 ## 8. Task 1 实现记录：统一读取 exported 快照
@@ -161,3 +202,16 @@ RagSnapshotScanResult result = reader.scan(Path.of("C:/exports/exported"));
 - 自动化证据：`RagSnapshotReaderTests` 6 个测试通过；带真实根目录运行读取测试和 smoke 时共 7 个测试通过并验证 459/20/0；结构调整后完整 `mvn test` 共 196 个测试，194 通过、0 失败、0 错误、2 个条件 smoke 跳过。
 - 兼容性：未修改导出目录格式、数据库、接口、配置和已有模块。`application.yml` 没有被本 Task 修改。
 - 后续边界：Task 1 验收后才能规划或实施 `rag.processing`；当前代码没有预先进行清洗、去重或切块。
+
+## 9. Task 2 实现记录：保守规范化与全局精确去重
+
+- 背景：Task 1 会有意保留顶层、引用和跨知识库的每个出现位置。若后续切块直接消费这 459 个对象，相同正文会重复生成 chunk、放大索引并让重复召回挤占候选名额。
+- 目标与验收：在不破坏 Markdown 的前提下消除纯格式差异并合并完全相同的正文；所有不同来源仍可追溯；同一输入无论枚举顺序如何都得到相同结果。
+- 方案取舍：没有采用 Markdown AST 重写、空白折叠、标题清洗、相似度或模型去重，因为它们可能改变代码、表格或业务语义并增加效果调试变量。首版只处理 BOM 和换行符，以“规范化 SHA-256 + 全文相等”作为合并条件。
+- 关键实现：`rag/component/RagDocumentCanonicalizer` 提供单一 `canonicalize` 方法；`RagDocumentSource`、`RagCanonicalDocument`、`RagCanonicalizationResult` 只承载结果。处理器没有 Spring 注解、外部服务、数据库和新依赖。
+- 数据流：`RagSnapshotScanResult.documents()` 进入处理器；每个正文规范化并分组；每组来源稳定排序；组装规范文档和全局统计；后续切块应消费 `RagCanonicalizationResult.documents()`，不要重新扫描 exported。
+- 异常与边界：空列表合法；列表或元素为空立即拒绝；Task 1 的合法对象不会在单篇级别部分失败。哈希相同后仍核对完整字符串，避免仅凭摘要合并。完全重复的来源记录只保留一份，但输入与重复统计仍按传入出现次数计算。
+- 自动化证据：`RagDocumentCanonicalizerTests` 13/13 通过；Task 1 + Task 2 真实语料联合测试 21/21 通过，结果为读取 459、规范文档 378、重复出现 81、来源 459、覆盖失败 20、扫描 issue 0；完整 `mvn test` 共 210 个测试，207 通过、0 失败、0 错误、3 个条件 smoke 跳过。
+- 兼容性与限制：没有修改 exported、Task 1 契约、配置、数据库、HTTP 或其他业务模块。当前是全量内存处理，只做精确正文去重；图片链接会保留，但图片内容仍不可检索。
+- 人工验证：设置 `-Drag.snapshot.root=<exported 根目录>` 运行两个真实 smoke；观察控制台的 `input/canonical/duplicates/sources`，并确认 `input = canonical + duplicates` 且 `sources` 等于需要保留的不同来源数。失败时先看 Task 1 的 issues/coverageFailures，再检查规范化测试是否失败；整个过程只读，无需清理数据。
+- 后续边界：Task 2 已在真实快照和完整回归均通过后由用户验收。本 Task 没有实现切块、索引、检索或模型调用，也不自动进入下一 Task。
