@@ -10,6 +10,7 @@
   -> RAG ingestion 快照读取（Task 1 已实现）
   -> rag.processing 保守规范化与精确去重（Task 2 已实现）
   -> rag.processing Markdown 结构解析（Task 3 已实现）
+  -> rag.client Embedding 模型适配边界（Task 4 已实现）
   -> rag.processing token 尺寸控制与最终切块（未实现）
   -> rag.index BM25 与向量索引（未实现）
   -> rag.retrieval 混合召回（未实现）
@@ -18,7 +19,7 @@
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。后续最终切块只需要接收结构化文档，不需要再次理解 exported、重复来源或 Markdown 语法。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 又建立了 `RagEmbeddingClient` 统一模型接口：后续切块、索引和查询代码只依赖这个接口，本地或线上模型的 HTTP 差异留在各自适配器中。当前只有本地 Ollama 适配器真正可用，不能据此认为索引或检索已经实现。
 
 ## 2. 当前范围
 
@@ -49,7 +50,17 @@ Task 3 在内存中处理 Task 2 返回的 `List<RagCanonicalDocument>`：
 - 空文档和无标题文档也产生确定结果；文档、章节和块输出顺序与 ID 稳定。
 - 所有章节可逐字符拼回整篇正文，所有块可逐字符拼回所属章节。
 
-当前明确不负责：token 数量、最大块长度、overlap、超长块拆分、进一步清洗、模糊或语义去重、Lucene、Embedding、向量检索、数据库状态、增量索引、HTTP 接口、Spring Bean 配置、权限、OCR、图片理解和回答生成。因为当前都是直接调用的纯 Java 能力，也没有 Controller，所以没有创建 service 接口、Impl 包或 HTTP 结果包装。
+Task 4 提供可替换的 Embedding 模型调用边界：
+
+- `RagEmbeddingClient` 是调用方唯一依赖的接口，提供当前模型信息和批量 `embed` 方法。
+- 当前适配器 `OllamaEmbeddingClient` 调用本机或指定地址的 Ollama `/api/embed`，默认模型是 `bge-m3`。
+- 默认配置为 `enabled=false`，所以普通应用启动不要求电脑已启动 Ollama；只有明确启用时才创建客户端 Bean。
+- `DOCUMENT` 表示被索引的文档文本，`QUERY` 表示用户查询。Ollama 的 `bge-m3` 当前走相同接口，但该语义会原样保存在结果中，未来适配需要不同指令或端点的线上模型时不必修改调用方。
+- 当前校验每批输入非空、数量不超过 8、返回顺序和输入一致、每个向量恰好 1024 维且全部为有限数值。
+- `truncate=false` 是强制约束。文本超过模型上下文时请求必须明确失败，不能静默砍掉后半段；真正的尺寸控制仍由后续切块 Task 负责。
+- `OPENAI_COMPATIBLE` 仅保留类型和配置扩展点，Task 4 没有实现线上请求适配器；现在选择它会以配置错误明确阻止启动。
+
+当前仍不负责：token 尺寸控制、最大块长度、overlap、超长块拆分、进一步清洗、模糊或语义去重、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4 使用 Spring 条件配置装配模型客户端，但没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -151,6 +162,21 @@ Task 3 新增四个纯数据 record 和一个枚举：
 
 `RagMarkdownBlockType` 的值为 `HEADING`、`PARAGRAPH`、`LIST`、`BLOCK_QUOTE`、`TABLE`、`FENCED_CODE`、`INDENTED_CODE`、`HTML`、`THEMATIC_BREAK`、`BLANK_LINES` 和 `OTHER`。所有结果列表不可修改。章节和块 ID 使用文档 ID、区间、顺序等稳定字段计算 SHA-256；同一输入重复解析得到相同 ID。
 
+### 4.7 Task 4 的模型对象
+
+Task 4 的接口位于 `rag/client`，输入类型和提供方类型位于 `rag/domain/enums`，返回数据位于 `rag/domain/internal`：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagEmbeddingClient` | 屏蔽模型部署方式，向切块、索引和查询调用方统一暴露 `model()` 与 `embed(inputs, inputType)` |
+| `RagEmbeddingModel` | 固化本次客户端使用的 provider、模型名称和向量维数 |
+| `RagEmbeddingVector` | 保存输入序号和向量值；构造及读取时复制 `float[]`，避免调用方篡改结果 |
+| `RagEmbeddingResult` | 保存模型、输入用途、按输入顺序排列的向量、输入数、模型统计的 token 总数和本次耗时 |
+| `RagEmbeddingProviderType` | 当前包含可用的 `OLLAMA` 和尚未实现的 `OPENAI_COMPATIBLE` |
+| `RagEmbeddingInputType` | 区分用于建索引的 `DOCUMENT` 与用于检索的 `QUERY` |
+
+`RagEmbeddingResult` 会再次核对向量数量、连续的 `inputIndex` 和模型维数。Ollama 返回的 `prompt_eval_count` 在批量请求中是整批文本的合计值，不是每条文本各自的 token 数，也不是可供切块复用的独立 tokenizer。
+
 ## 5. 代码入口与执行顺序
 
 入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
@@ -208,11 +234,54 @@ RagSegmentationResult result = new RagMarkdownSegmenter()
 6. `rawMarkdown` 始终通过 `normalizedMarkdown.substring(startOffset, endOffset)` 取得，不使用 Markdown 渲染器重建文本。
 7. 汇总章节和块数量，返回不可变结果。Task 3 不根据尺寸合并或拆开结构块。
 
+Task 4 的统一接口调用方式是：
+
+```java
+RagEmbeddingResult result = ragEmbeddingClient.embed(
+        List.of("如何重置密码？"),
+        RagEmbeddingInputType.QUERY
+);
+```
+
+启用本地 Ollama 时，可通过环境变量或独立环境配置提供下面这些属性；Task 4 没有把示例写入项目的 `application.yml`：
+
+```yaml
+rag:
+  embedding:
+    enabled: true
+    provider: OLLAMA
+    base-url: http://127.0.0.1:11434
+    model: bge-m3
+    expected-dimensions: 1024
+    batch-size: 8
+    connect-timeout-seconds: 5
+    request-timeout-seconds: 120
+    truncate: false
+```
+
+未配置时 `RagEmbeddingProperties` 使用同样的默认值，但 `enabled=false`。Spring 启用后，`RagEmbeddingConfiguration` 根据 provider 创建 `RagEmbeddingClient`；当前只有 `OLLAMA` 分支会创建 `OllamaEmbeddingClient`。一次本地调用的执行顺序是：
+
+1. 构造客户端时校验 provider、模型名、维数、批量大小、超时、`truncate` 和 `baseUrl`。地址只能是没有账号、查询、片段和额外路径的 HTTP(S) origin。
+2. `embed` 校验输入列表、每条非空文本、批量上限和输入用途；不合法输入不会请求模型。
+3. 请求体按输入顺序发送 `model`、`input` 和固定为 `false` 的 `truncate`；JDK `HttpClient` 不跟随重定向，并分别应用连接和请求超时。
+4. 最多读取 16 MiB 响应；非 2xx、网络中断和超时归为模型请求失败，HTTP 错误正文不会进入业务异常。
+5. 解析 `embeddings` 和 `prompt_eval_count`，逐个校验向量数量、维数、数值类型和有限性，再组装不可变结果。
+
+以后接线上模型时，应新增另一个 `RagEmbeddingClient` 适配器，并在 `RagEmbeddingConfiguration` 增加对应选择分支。切块、索引和查询调用方不应包含 Ollama URL 或线上鉴权逻辑。`apiKey` 属性已经预留且不会出现在 Lombok `toString` 中，但当前 Ollama 适配器不读取它，不能把“存在字段”理解为线上 provider 已经可用。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
 
+Embedding 的失败分为三层，便于后续准确定位：
+
+- `RAG_EMBEDDING_CONFIGURATION_INVALID`：provider 尚未实现，或 URL、模型、维数、批量、超时和截断策略不合法；通常在 Bean 创建或客户端构造时发现。
+- `RAG_EMBEDDING_REQUEST_FAILED`：Ollama 未启动、连接/请求超时、中断、非 2xx，或请求发送/序列化失败；这说明没有拿到可用模型结果。
+- `RAG_EMBEDDING_RESPONSE_INVALID`：服务返回了 2xx，但 JSON、向量数量、维数、数值或 token 统计不符合契约；这通常表示模型配置不匹配或 provider 协议变化。
+
 当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描、全量内存规范化和 AST 结构解析，没有文件时间戳缓存、数据库增量状态或流式分批处理。结构结果会同时引用规范文档并保存章节/块原文，峰值内存随正文和 AST 节点数量增长。用户当前每个知识库约 300 到 1,000 篇文档，真实 378 篇规范文档已验证；若未来规模明显增长，再根据生产内存基线设计分批或增量处理。
+
+本机 `bge-m3` 是约 566.70M 参数的 BERT Embedding 模型，Ollama 中为 F16、约 1.2 GiB，模型上下文为 8192 token，输出固定为 1024 维。Task 4 每次最多接收配置的 8 条文本，但它不负责把长文切到 8192 token 以内，也不自动拆成多批。未来更换模型或 provider 时，只要模型名称、向量算法或维数变化，就必须重建全部向量索引；不同模型生成的向量不能混在同一索引中比较。
 
 ## 7. 自动化与人工验证
 
@@ -234,6 +303,27 @@ RagSegmentationResult result = new RagMarkdownSegmenter()
 `RagMarkdownSegmenterTests` 的 10 个测试覆盖：标题前正文；ATX 和 Setext 标题路径；不规则标题级别回退；代码块里的伪标题；表格与围栏代码保持完整；列表、引用、HTML、缩进代码和分隔线分类；无标题和空文档；稳定输出；不可变集合；空值拒绝。每个用例都检查章节拼回文档、块拼回章节，并检查字符区间连续且等于原文切片。
 
 `RagMarkdownSegmentationRealCorpusSmokeTests` 默认跳过，传入 `rag.snapshot.root` 才串联 Task 1、2、3。2026-08-12 对真实快照的结果为：378 篇规范文档全部解析成功，得到 3,398 个章节和 21,899 个原始结构块；每篇文档都通过逐字符无损断言。
+
+Task 4 的自动化验证分三层：
+
+- `RagEmbeddingDomainTests` 覆盖向量数组防御性复制、结果不可变、非有限数值和维数不一致。
+- `RagEmbeddingConfigurationTests` 覆盖默认关闭、Ollama 属性绑定与装配，以及未实现 provider 的明确拒绝。
+- `OllamaEmbeddingClientTests` 使用本机临时 HTTP 服务覆盖批量顺序、请求体、非法输入、HTTP 错误脱敏、错误向量数量/维数、服务不可用、超时和不安全配置。
+
+`OllamaEmbeddingRealModelSmokeTests` 默认跳过，只有显式传入 `rag.embedding.smoke.enabled=true` 才调用本机 Ollama。2026-08-12 使用 `bge-m3` 实测 2/2 通过：1024 维；预热后单条查询约 129 ms、11 tokens；8 条文档约 370 ms、合计 124 tokens；相关文本余弦相似度 0.7409，高于不相关文本的 0.4950。第二个用例证明超长输入在 `truncate=false` 下明确失败，而不是静默丢失正文。
+
+真实模型人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Drag.embedding.smoke.enabled=true' `
+  '-Drag.embedding.model=bge-m3' `
+  '-Drag.embedding.expected-dimensions=1024' `
+  '-Dtest=OllamaEmbeddingRealModelSmokeTests' test
+```
+
+前置条件是先启动 `E:\Ollma\ollama.exe serve`，并能在 `ollama list` 中看到 `bge-m3:latest`。预期两个 smoke 都通过并打印维数、耗时、token 合计和两组相似度；若失败，先确认 `http://127.0.0.1:11434` 可访问、模型名称一致，再根据三类 Embedding 错误码判断配置、请求还是响应问题。测试不写知识库、数据库或向量索引，无需清理数据。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -265,7 +355,7 @@ RagSegmentationResult result = new RagMarkdownSegmenter()
 
 - 背景：真实 378 篇规范文档中有 248 篇标题、95 篇围栏代码和 252 篇表格，最长正文约 39,188 字符。若直接按固定字符切分，标题可能与正文分离，表格和代码可能从中间断开。
 - 目标与验收：把规范文档变成带标题路径、结构类型和原文位置的章节/块地图；不设置最终 chunk 尺寸；全部正文逐字符无损且结果稳定。
-- 方案取舍：采用成熟 flexmark AST 和表格扩展，不用正则手写 Markdown 语法。没有在本 Task 引入模型 tokenizer，因为 Embedding 模型尚未确定；把“理解结构”和“控制 token 尺寸”分开，后续换模型不需要重写解析器。
+- 方案取舍：采用成熟 flexmark AST 和表格扩展，不用正则手写 Markdown 语法。Task 3 当时尚未确定 Embedding 模型，因此没有引入模型 tokenizer；把“理解结构”和“控制 token 尺寸”分开，后续换模型不需要重写解析器。
 - 关键实现：`rag/component/RagMarkdownSegmenter` 提供单一 `segment` 方法；`rag/domain/internal` 保存结构结果；`rag/domain/enums/RagMarkdownBlockType` 保存块类型。没有新增 Service/Impl、Controller、Spring Bean、配置或数据库。
 - 数据流：`RagCanonicalizationResult.documents()` 进入解析器；每篇正文由 flexmark 建立 AST；标题形成章节边界与标题栈；顶层 AST 节点形成块；间隙形成 `BLANK_LINES/OTHER`；最终返回 `RagSegmentationResult`。
 - 无损与稳定性：章节和块只用原文字符区间切片，不重新渲染。测试要求区间从 0 连续覆盖到全文末尾、互不重叠；输入顺序变化不影响文档顺序和稳定 ID。
@@ -274,3 +364,16 @@ RagSegmentationResult result = new RagMarkdownSegmenter()
 - 兼容性与限制：新增 flexmark 0.64.8 及表格扩展；没有修改 Task 1/2 契约、exported、配置、数据库或其他业务模块。当前结果不是最终检索 chunk，结构块仍可能超过未来模型的 token 上限。
 - 人工验证：设置 `-Drag.snapshot.root=<exported 根目录>` 运行 `RagMarkdownSegmenterTests,RagMarkdownSegmentationRealCorpusSmokeTests`；预期 378/3398/21899 且 `BUILD SUCCESS`。可在 Debug 中抽查 `headingPath`、块类型和字符区间；测试只读快照，无需清理。
 - 后续边界：Task 3 已经用户验收。token 计算、尺寸控制、overlap 和超长结构拆分必须作为新的小 Task 单独规划并审批。
+
+## 11. Task 4 实现记录：通用 Embedding 模型适配
+
+- 背景：Task 3 之后需要先确定模型契约，后续才有依据设计 token 尺寸和向量索引。用户当前使用本地 `bge-m3`，但未来可能切到线上模型；若调用方直接写死 Ollama 协议，切换 provider 时会连带修改切块、索引和检索代码。
+- 目标与验收：用一个稳定 Java 接口表达“输入一批文本，按原顺序返回模型向量”；本地 Ollama + `bge-m3` 可真实调用；配置默认不影响普通启动；错误和模型不匹配能够明确失败；保留但不实现线上扩展点。
+- 方案取舍：采用 `RagEmbeddingClient` 加 provider adapter，而没有引入完整插件体系或第三方 AI 框架。当前只有两个可逆实现点：配置选择 provider，适配器转换 HTTP 协议。`OPENAI_COMPATIBLE` 仅占位，避免用未测试的假通用实现掩盖线上厂商差异。
+- 关键实现：`RagEmbeddingProperties` 保存通用参数；`RagEmbeddingConfiguration` 在显式启用后装配客户端；`OllamaEmbeddingClient` 使用 JDK `HttpClient` 调用 `/api/embed`；三个 record 保存模型、向量和统计；公共 `ErrorCode` 增加配置、请求和响应三类错误。
+- 数据流：未来最终 chunk 或查询文本进入 `embed`；客户端校验输入并发送批量请求；Ollama 返回 JSON 浮点数组；适配器检查数量、顺序、1024 维和有限数值；调用方收到不可变 `RagEmbeddingResult`。Task 4 没有把现有结构块直接送入模型。
+- 安全与失败：不跟随重定向，不接受 URL 内账号、查询、片段或额外路径；响应上限 16 MiB；错误响应正文不向外泄露；`apiKey` 不进入 `toString`；超长文本不允许静默截断。客户端不重试，避免隐藏持续配置错误或重复放大本地模型负载。
+- 自动化证据：Task 4 默认定向测试 14 个，12 通过、0 失败、0 错误、2 个真实模型 smoke 跳过；显式调用本机 `bge-m3` 时 2/2 smoke 通过；完整 `mvn test` 共 235 个测试，229 通过、0 失败、0 错误、6 个条件 smoke 跳过。
+- 兼容性：没有修改 `application.yml`、数据库、Controller、Task 1/2/3 契约或已有业务模块。Embedding 默认关闭，未运行 Ollama 时应用仍可正常启动。
+- 人工验证：启动 Ollama 并执行本节 smoke 命令，检查 `model=bge-m3`、`dimensions=1024`、相关相似度高于不相关相似度，且超长文本用例通过预期失败断言。耗时只代表当前 Ryzen 7 6800H、约 14 GiB 内存、无 NVIDIA GPU 的一次预热后结果，不是生产 SLA。
+- 后续边界：Task 4 尚待用户验收。未验收前不进入 Task 5；后续设计最终 chunk 时可消费 Task 3 结构，并通过当前模型实际限制控制尺寸。任何模型切换都需要建立新索引版本并全量重建向量。
