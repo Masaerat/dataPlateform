@@ -2,6 +2,9 @@ package com.example.dataplatform.rag.component;
 
 import com.example.dataplatform.rag.domain.enums.RagEmbeddingInputType;
 import com.example.dataplatform.rag.domain.internal.RagCanonicalDocument;
+import com.example.dataplatform.rag.domain.internal.RagBlockFragment;
+import com.example.dataplatform.rag.domain.internal.RagBlockSplitFailure;
+import com.example.dataplatform.rag.domain.internal.RagBlockSplitResult;
 import com.example.dataplatform.rag.domain.internal.RagChunkingOptions;
 import com.example.dataplatform.rag.domain.internal.RagChunkingResult;
 import com.example.dataplatform.rag.domain.internal.RagMarkdownBlock;
@@ -11,6 +14,7 @@ import com.example.dataplatform.rag.domain.internal.RagSegmentationResult;
 import com.example.dataplatform.rag.domain.internal.RagSegmentedDocument;
 import com.example.dataplatform.rag.domain.internal.RagTextChunk;
 import com.example.dataplatform.rag.domain.internal.RagTokenCount;
+import com.example.dataplatform.rag.component.splitter.RagStructuredBlockSplitter;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -25,6 +29,7 @@ import java.util.Set;
 public final class RagTextChunker {
     private final RagTokenCounter tokenCounter;
     private final RagChunkingOptions options;
+    private final RagStructuredBlockSplitter structuredBlockSplitter;
 
     public RagTextChunker(RagTokenCounter tokenCounter) {
         this(tokenCounter, RagChunkingOptions.defaults());
@@ -33,15 +38,17 @@ public final class RagTextChunker {
     public RagTextChunker(RagTokenCounter tokenCounter, RagChunkingOptions options) {
         this.tokenCounter = Objects.requireNonNull(tokenCounter, "tokenCounter must not be null");
         this.options = Objects.requireNonNull(options, "options must not be null");
+        this.structuredBlockSplitter = new RagStructuredBlockSplitter(tokenCounter);
     }
 
     public RagChunkingResult chunk(RagSegmentationResult segmentationResult) {
         Objects.requireNonNull(segmentationResult, "segmentationResult must not be null");
         List<RagTextChunk> chunks = new ArrayList<>();
         List<RagOversizedBlock> oversizedBlocks = new ArrayList<>();
+        List<RagBlockSplitFailure> splitFailures = new ArrayList<>();
 
         for (RagSegmentedDocument document : segmentationResult.documents()) {
-            chunkDocument(document, chunks, oversizedBlocks);
+            chunkDocument(document, chunks, oversizedBlocks, splitFailures);
         }
 
         int chunkedDocuments = (int) chunks.stream()
@@ -51,6 +58,7 @@ public final class RagTextChunker {
         return new RagChunkingResult(
                 chunks,
                 oversizedBlocks,
+                splitFailures,
                 segmentationResult.segmentedDocuments(),
                 chunkedDocuments,
                 segmentationResult.sections(),
@@ -60,10 +68,11 @@ public final class RagTextChunker {
 
     private void chunkDocument(RagSegmentedDocument document,
                                List<RagTextChunk> chunks,
-                               List<RagOversizedBlock> oversizedBlocks) {
+                               List<RagOversizedBlock> oversizedBlocks,
+                               List<RagBlockSplitFailure> splitFailures) {
         int chunkIndex = 0;
         for (RagMarkdownSection section : document.sections()) {
-            SectionPlan plan = planSection(document.canonicalDocument(), section, oversizedBlocks);
+            SectionPlan plan = planSection(document.canonicalDocument(), section, oversizedBlocks, splitFailures);
             List<BaseGroup> baseGroups = plan.baseGroups();
             for (int groupIndex = 0; groupIndex < baseGroups.size(); groupIndex++) {
                 BaseGroup baseGroup = baseGroups.get(groupIndex);
@@ -81,7 +90,8 @@ public final class RagTextChunker {
 
     private SectionPlan planSection(RagCanonicalDocument document,
                                     RagMarkdownSection section,
-                                    List<RagOversizedBlock> oversizedBlocks) {
+                                    List<RagOversizedBlock> oversizedBlocks,
+                                    List<RagBlockSplitFailure> splitFailures) {
         String titleContext = titleContext(document, section);
         List<BlockUnit> units = contentUnits(section.blocks());
         List<BaseGroup> groups = new ArrayList<>();
@@ -103,6 +113,15 @@ public final class RagTextChunker {
                     currentTokens = 0;
                 }
                 RagMarkdownBlock block = unit.contentBlock();
+                RagBlockSplitResult splitResult = structuredBlockSplitter.split(
+                        document.documentId(), section.sectionId(), titleContext, block, options.maxTokens());
+                if (splitResult.successful()) {
+                    for (RagBlockFragment fragment : splitResult.fragments()) {
+                        groups.add(new BaseGroup(List.of(BlockUnit.fragment(block, fragment)), false));
+                    }
+                    overlapWithPrevious = false;
+                    continue;
+                }
                 oversizedBlocks.add(new RagOversizedBlock(
                         document.documentId(),
                         section.sectionId(),
@@ -116,6 +135,7 @@ public final class RagTextChunker {
                         unitTokens,
                         options.maxTokens()
                 ));
+                splitFailures.add(splitResult.failure());
                 overlapWithPrevious = false;
                 continue;
             }
@@ -193,10 +213,9 @@ public final class RagTextChunker {
                                  List<BlockUnit> overlap) {
         List<RagMarkdownBlock> blocks = flatten(units);
         List<RagMarkdownBlock> overlapBlocks = flatten(overlap);
-        String rawMarkdown = blocks.stream()
-                .map(RagMarkdownBlock::rawMarkdown)
-                .reduce("", String::concat);
-        String embeddingText = titleContext + rawMarkdown;
+        String rawMarkdown = units.stream().map(BlockUnit::rawMarkdown).reduce("", String::concat);
+        String embeddingText = titleContext
+                + units.stream().map(BlockUnit::embeddingMarkdown).reduce("", String::concat);
         int tokenCount = count(embeddingText);
         int overlapTokenCount = overlapBlocks.isEmpty()
                 ? 0
@@ -208,8 +227,12 @@ public final class RagTextChunker {
         }
         List<String> blockIds = distinctBlockIds(blocks);
         List<String> overlapBlockIds = distinctBlockIds(overlapBlocks);
-        int startOffset = blocks.getFirst().startOffset();
-        int endOffset = blocks.getLast().endOffset();
+        int startOffset = units.getFirst().startOffset();
+        int endOffset = units.getLast().endOffset();
+        List<RagBlockFragment> blockFragments = units.stream()
+                .map(BlockUnit::fragment)
+                .filter(Objects::nonNull)
+                .toList();
         return new RagTextChunk(
                 stableId(document.documentId(), section.sectionId(), chunkIndex, blockIds),
                 document.documentId(),
@@ -224,7 +247,8 @@ public final class RagTextChunker {
                 tokenCount,
                 blockIds,
                 overlapBlockIds,
-                overlapTokenCount
+                overlapTokenCount,
+                blockFragments
         );
     }
 
@@ -279,7 +303,11 @@ public final class RagTextChunker {
         }
     }
 
-    private record BlockUnit(List<RagMarkdownBlock> blocks) {
+    private record BlockUnit(List<RagMarkdownBlock> blocks, RagBlockFragment fragment) {
+        private BlockUnit(List<RagMarkdownBlock> blocks) {
+            this(blocks, null);
+        }
+
         private BlockUnit {
             blocks = List.copyOf(blocks);
             if (blocks.isEmpty() || blocks.getLast().rawMarkdown().isBlank()) {
@@ -292,11 +320,32 @@ public final class RagTextChunker {
         }
 
         private String rawMarkdown() {
+            if (fragment != null) {
+                return fragment.rawMarkdown();
+            }
             return blocks.stream().map(RagMarkdownBlock::rawMarkdown).reduce("", String::concat);
+        }
+
+        private String embeddingMarkdown() {
+            return fragment == null
+                    ? rawMarkdown()
+                    : fragment.embeddingPrefix() + fragment.rawMarkdown() + fragment.embeddingSuffix();
+        }
+
+        private int startOffset() {
+            return fragment == null ? blocks.getFirst().startOffset() : fragment.startOffset();
+        }
+
+        private int endOffset() {
+            return fragment == null ? blocks.getLast().endOffset() : fragment.endOffset();
         }
 
         private BlockUnit withoutLeadingBlankBlocks() {
             return new BlockUnit(List.of(contentBlock()));
+        }
+
+        private static BlockUnit fragment(RagMarkdownBlock block, RagBlockFragment fragment) {
+            return new BlockUnit(List.of(block), Objects.requireNonNull(fragment));
         }
     }
 }

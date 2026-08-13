@@ -13,6 +13,7 @@
   -> rag.client Embedding 模型适配边界（Task 4 已实现）
   -> rag.component 官方 tokenizer 精确计数（Task 5 已实现）
   -> rag.component 基础结构化切块（Task 6 已实现）
+  -> rag.component 超长结构类型化拆分（Task 7 已验收）
   -> rag.index BM25 与向量索引（未实现）
   -> rag.retrieval 混合召回（未实现）
   -> rag.rerank 精排（未实现）
@@ -71,7 +72,7 @@ Task 5 提供与当前模型一致的本地 token 计数边界：
 - DJL 加载参数显式设置 `truncation=false` 和 `modelMaxLength=8192`。这不是让超长输入合法，而是确保计数器能先得到真实完整长度，再由调用方根据 `exceedsContext()` 决定拆分；不会在 512 或 8192 处静默截断。
 - Task 5 只造“尺子”，不决定检索块应为多少 token、如何 overlap、标题是否重复注入或超长表格怎样拆分。这些属于后续最终切块 Task。
 
-当前仍不负责：超长表格/代码/列表拆分、进一步清洗、模糊或语义去重、Embedding 批处理、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件；Task 6 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
+Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。当前仍不负责进一步清洗、普通段落/HTML/引用的内部拆分、单元格内部拆分、模糊或语义去重、Embedding 批处理、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件；Task 6/7 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -213,6 +214,18 @@ Task 6 的算法位于 `rag/component`，输入输出对象位于 `rag/domain/in
 | `RagTextChunk` | 保存 `embeddingText`、精确 token 数、原文、字符区间、章节、标题路径、全部 block ID 与 overlap block ID |
 | `RagOversizedBlock` | 保存无法在保持完整结构时放入 768 token 的单块及其类型、位置、原文和所需 token 数 |
 | `RagChunkingResult` | 汇总 chunk、超长诊断以及输入文档、章节和块统计 |
+
+Task 7 新增 `component/splitter` 方法目录与纯数据对象：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagStructuredBlockSplitter` | 根据 `TABLE/FENCED_CODE/LIST` 分派到具体拆分方法；其他类型返回不支持诊断 |
+| `RagMarkdownTableSplitter` | 保留完整表头和分隔行，按完整数据行分组；后续片段只在模型文本中重复表头 |
+| `RagFencedCodeSplitter` | 保留开闭围栏和语言标识，优先按空行组，过大时退化为完整代码行 |
+| `RagMarkdownListSplitter` | 按顶层列表项分组，缩进的嵌套项和续行跟随父项 |
+| `RagBlockFragment` | 只保存原 block ID、片段序号、真实字符区间、拆分策略和模型前后缀，不包含业务方法 |
+| `RagBlockSplitFailure` | 保存无法安全拆分的原因、尝试策略、实际 token 与说明 |
+| `RagBlockSplitResult` | 以不可变结果表达“多个合法片段”或“一个明确失败”，两者不能同时出现 |
 
 `embeddingText` 是未来送给 `RagEmbeddingClient` 的字符串，格式为 `Heading path: <标题路径>\n\n<原始 Markdown>`；无标题章节使用文档名。`rawMarkdown` 保留实际结构块原文，便于展示和问题定位。两者分开后，检索可以获得标题语境，同时引用仍能回到真实原文。
 
@@ -356,6 +369,9 @@ RagChunkingResult result = new RagTextChunker(
 5. 后续组从前一组尾部选择尽可能多的完整单元作为 overlap，但 overlap 自身最多 96 token，加入后整个 chunk 仍不能超过 768。overlap 不跨章节，也不跨过一个超长块。
 6. 单个非空结构块连同标题超过 768 时不生成超限 chunk，而是进入 `RagOversizedBlock`。普通非空 block 必须进入 chunk 或这个诊断，两者之外没有静默丢失路径。
 7. chunk ID 根据文档、章节、顺序与 block ID 计算 SHA-256；相同输入和配置会得到稳定顺序与稳定 ID。
+8. Task 7 在第 6 步检测到超长块时按类型分派：表格重复表头并按完整行装箱；代码先按空行组装箱，失败后按完整行；列表按顶层项装箱。每个候选仍重新精确计数且不能超过 768。
+9. 拆出的每个片段单独形成 chunk，并把原 block ID、片段顺序、策略和真实 offset 写入 `blockFragments`。重复表头或围栏只保存在 `embeddingPrefix/embeddingSuffix`，不会污染 `rawMarkdown` 或引用区间。整个原超长块继续阻断前后 overlap。
+10. 若重复结构上下文本身或一个完整数据行、代码行、顶层列表项仍超限，原块继续进入 `RagOversizedBlock`，同时在 `splitFailures` 中记录 `STRUCTURAL_CONTEXT_EXCEEDS_LIMIT` 或 `ATOMIC_PART_EXCEEDS_LIMIT`；不会截断单元格、代码行或列表项。
 
 ## 6. 失败边界与容量
 
@@ -378,7 +394,7 @@ Token 计数有两层失败：
 
 Task 5 的官方 `tokenizer.json` 为 17,098,108 字节，固定 SHA-256 为 `21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08`。它不会提交到 Git，也不会被应用自动下载；新环境需要由部署步骤单独获取并核验。计数器用 `synchronized` 保护原生句柄，正确性优先于并行吞吐；当前每库 300–1000 篇短文档可先顺序计数，最终链路明确后再用真实语料建立性能基线。
 
-Task 6 会为候选组合反复调用 tokenizer，以正确性和可调试性优先。真实 378 篇规范文档生成 3,530 个 chunk，P50=132、P95=523、最大 767 token；这说明很多章节本身较短，512 是目标而不是强制下限。58 个超长块没有生成向量：33 个表格、22 个围栏代码、3 个列表。它们必须在独立 Task 中按结构类型拆分，不能在索引阶段直接忽略。
+Task 6/7 会为候选组合反复调用 tokenizer，以正确性和可调试性优先。真实 378 篇规范文档最终生成 3,663 个 chunk，P50=136、P95=582、最大 768 token。Task 6 发现的 58 个超长结构中，Task 7 已把 57 个转换为 133 个片段：75 个表格片段、52 个代码片段和 6 个列表片段。唯一剩余项是一张表格，其单个完整数据行连同表头约 1,500 tokens；当前不做单元格级拆分，因此以 `ATOMIC_PART_EXCEEDS_LIMIT` 保留诊断，后续批处理不能静默忽略。
 
 ## 7. 自动化与人工验证
 
@@ -454,7 +470,7 @@ $env:JAVA_HOME='E:\JDK\JDK21'
   '-Dtest=RagTextChunkingRealCorpusSmokeTests' test
 ```
 
-第一条预期 9/9 通过。第二条不需要启动 Ollama或联网，只要求真实 exported 和官方 tokenizer 文件；预期打印文档数、chunk 数、P50/P95/最大 token 和超长类型，并通过“所有普通块已进入 chunk 或诊断”的覆盖断言。失败时收集控制台统计和 surefire 报告；测试只读快照，不写数据库或索引，无需清理。
+Task 7 后第一条预期 17/17 通过。第二条不需要启动 Ollama 或联网，只要求真实 exported 和官方 tokenizer 文件；预期生成 3,663 个 chunk、133 个结构片段、最大 768 token，并保留 1 个 `ATOMIC_PART_EXCEEDS_LIMIT`。测试同时验证每个片段的原文等于文档对应字符区间，以及所有非空块进入 chunk 或诊断。失败时收集控制台统计和 surefire 报告；测试只读快照，不写数据库或索引，无需清理。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -535,3 +551,18 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 - 兼容性：没有修改 Task 1–5 契约、exported、`application.yml`、数据库或其他业务模块；默认规则只存在于显式构造的 `RagChunkingOptions` 中，应用启动不会自动扫描或切块。
 - 人工验证：执行本节两条命令。真实 smoke 不调用 Ollama；若 chunk 最大值超过 768 或内容覆盖失败，应先检查 tokenizer 文件和 `RagTextChunker` 组合逻辑，不能通过放宽断言掩盖。
 - 后续边界：Task 6 已由用户验收。下一步推荐优先处理 58 个超长结构，保证全部文本都能进入 Embedding；Task 7 方案仍需单独审批，当前没有实现类型化拆分或索引。
+
+## 14. Task 7 实现记录：超长结构类型化拆分
+
+- 背景：Task 6 在真实 378 篇文档中留下 58 个无法生成向量的结构块，分别是 33 个表格、22 个围栏代码和 3 个列表。若直接开始索引，这些内容会确定性缺失。
+- 目标与验收：在不破坏 Markdown 原子结构、不放宽 768 token 上限的条件下，把每个超长结构转换为合法 chunk，或者返回比 `RagOversizedBlock` 更具体的无法安全拆分原因；片段必须能追踪原 block、顺序和真实字符区间。
+- 方案取舍：没有使用通用字符窗口。表格按完整数据行并重复表头；代码优先按空行组，失败后按完整代码行；列表按顶层项，嵌套内容随父项。单行、单项仍超限时拒绝截断，因为随意拆单元格或代码行会破坏语义和可读性。
+- 关键实现：三个具体 splitter 和一个分派器位于 `rag/component/splitter`；策略、失败原因位于 `rag/domain/enums`；片段、结果和失败 record 位于 `rag/domain/internal`。实体只承载数据，算法全部留在方法类，没有 Service/Impl、Controller、配置、数据库或新依赖。
+- 数据流：`RagTextChunker` 发现单块超限后调用分派器；成功片段作为独立且禁止 overlap 的块单元进入既有 chunk 输出；失败则同时写入兼容的 `oversizedBlocks` 和新增 `splitFailures`。`RagTextChunk.blockFragments` 保存片段元数据。
+- 原文与模型文本：首尾真实围栏和首个表头可以位于原片段；后续片段所需的重复表头/围栏保存在 `embeddingPrefix/embeddingSuffix`。因此 `embeddingText` 始终是合法、带上下文的模型输入，而 `rawMarkdown == 原文.substring(startOffset,endOffset)` 始终成立，引用不会指向虚构字符。
+- 正确性与失败：每个最终片段重新调用官方 tokenizer 计数；超限绝不进入 chunk。失败原因区分不支持类型、Markdown 结构异常、重复结构上下文超限和原子部分超限。相同输入产生稳定片段顺序、ID 与 chunk 顺序。
+- 自动化证据：组件与 domain 测试 17/17 通过，覆盖表格、代码空行组、代码逐行退化、列表嵌套、原子失败、区间、上下文和既有切块回归。完整 `mvn test` 共 267 个测试，257 通过、0 失败、0 错误、10 个条件 smoke 跳过。
+- 真实语料证据：378 篇文档生成 3,663 个 chunk，P50=136、P95=582、最大 768；57/58 个原超长结构转换为 133 个片段，策略统计为表格 75、代码 52、列表 6。唯一失败是一个约 1,500-token 的完整表格数据行，明确记录为 `ATOMIC_PART_EXCEEDS_LIMIT`。
+- 兼容性与限制：没有修改 exported、`application.yml`、Task 1–5、Embedding HTTP、数据库或其他业务模块。`RagTextChunk` 和 `RagChunkingResult` 增加内部字段，尚未形成公开 API。当前不拆普通段落、HTML、引用、缩进代码或表格单元格。
+- 人工验证：执行本节 Task 6/7 共用的两条命令；检查 17/17、真实统计和 `BUILD SUCCESS`。若失败数增加，先根据 `splitFailures` 的 block ID、类型、策略和原因定位原文，不能通过放宽 768 或删除 smoke 断言掩盖。
+- 后续边界：Task 7 已由用户验收并提交。Task 8 推荐实现 Embedding 批处理；批处理必须显式处理唯一的拆分失败，不能当作成功或静默丢弃，且仍需单独审批。

@@ -17,7 +17,8 @@ public record RagTextChunk(
         int tokenCount,
         List<String> blockIds,
         List<String> overlapBlockIds,
-        int overlapTokenCount
+        int overlapTokenCount,
+        List<RagBlockFragment> blockFragments
 ) {
     public RagTextChunk {
         Objects.requireNonNull(chunkId, "chunkId must not be null");
@@ -28,9 +29,11 @@ public record RagTextChunk(
         Objects.requireNonNull(embeddingText, "embeddingText must not be null");
         blockIds = blockIds == null ? List.of() : List.copyOf(blockIds);
         overlapBlockIds = overlapBlockIds == null ? List.of() : List.copyOf(overlapBlockIds);
+        blockFragments = blockFragments == null ? List.of() : List.copyOf(blockFragments);
         if (headingPath.stream().anyMatch(Objects::isNull)
                 || blockIds.stream().anyMatch(Objects::isNull)
-                || overlapBlockIds.stream().anyMatch(Objects::isNull)) {
+                || overlapBlockIds.stream().anyMatch(Objects::isNull)
+                || blockFragments.stream().anyMatch(Objects::isNull)) {
             throw new NullPointerException("Chunk collections must not contain null elements");
         }
         if (chunkIndex < 0 || sectionIndex < 0) {
@@ -47,6 +50,11 @@ public record RagTextChunk(
         }
         if (!blockIds.containsAll(overlapBlockIds)) {
             throw new IllegalArgumentException("overlapBlockIds must be included in blockIds");
+        }
+        for (RagBlockFragment fragment : blockFragments) {
+            if (!blockIds.contains(fragment.blockId())) {
+                throw new IllegalArgumentException("blockFragments must refer to included blockIds");
+            }
         }
     }
 }
