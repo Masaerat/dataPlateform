@@ -12,7 +12,7 @@
   -> rag.processing Markdown 结构解析（Task 3 已实现）
   -> rag.client Embedding 模型适配边界（Task 4 已实现）
   -> rag.component 官方 tokenizer 精确计数（Task 5 已实现）
-  -> rag.processing token 尺寸控制与最终切块（未实现）
+  -> rag.component 基础结构化切块（Task 6 已实现）
   -> rag.index BM25 与向量索引（未实现）
   -> rag.retrieval 混合召回（未实现）
   -> rag.rerank 精排（未实现）
@@ -71,7 +71,7 @@ Task 5 提供与当前模型一致的本地 token 计数边界：
 - DJL 加载参数显式设置 `truncation=false` 和 `modelMaxLength=8192`。这不是让超长输入合法，而是确保计数器能先得到真实完整长度，再由调用方根据 `exceedsContext()` 决定拆分；不会在 512 或 8192 处静默截断。
 - Task 5 只造“尺子”，不决定检索块应为多少 token、如何 overlap、标题是否重复注入或超长表格怎样拆分。这些属于后续最终切块 Task。
 
-当前仍不负责：最终 token 尺寸控制、最大块长度、overlap、超长块拆分、进一步清洗、模糊或语义去重、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件，但没有创建业务 `Service/Impl` 或 HTTP 接口。
+当前仍不负责：超长表格/代码/列表拆分、进一步清洗、模糊或语义去重、Embedding 批处理、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件；Task 6 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -202,6 +202,20 @@ Task 5 的接口与实现位于 `rag/component`，结果位于 `rag/domain/inter
 
 `RagTokenCount` 要求模型名非空、用途存在、计数和上下文均为正数。`inputType` 当前不会改变 `bge-m3` 的 tokenizer 算法，但必须继续传递；未来若线上模型对查询和文档添加不同前缀，调用边界无需重做。
 
+### 4.9 Task 6 的切块对象
+
+Task 6 的算法位于 `rag/component`，输入输出对象位于 `rag/domain/internal`：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagTextChunker` | 消费 Task 3 的结构结果并调用 Task 5 的计数器，按章节和完整 Markdown 块组装模型输入 |
+| `RagChunkingOptions` | 保存目标 512、硬上限 768 和 overlap 上限 96 token；规则不可变且构造时校验 |
+| `RagTextChunk` | 保存 `embeddingText`、精确 token 数、原文、字符区间、章节、标题路径、全部 block ID 与 overlap block ID |
+| `RagOversizedBlock` | 保存无法在保持完整结构时放入 768 token 的单块及其类型、位置、原文和所需 token 数 |
+| `RagChunkingResult` | 汇总 chunk、超长诊断以及输入文档、章节和块统计 |
+
+`embeddingText` 是未来送给 `RagEmbeddingClient` 的字符串，格式为 `Heading path: <标题路径>\n\n<原始 Markdown>`；无标题章节使用文档名。`rawMarkdown` 保留实际结构块原文，便于展示和问题定位。两者分开后，检索可以获得标题语境，同时引用仍能回到真实原文。
+
 ## 5. 代码入口与执行顺序
 
 入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
@@ -324,6 +338,25 @@ rag:
 5. `count` 拒绝空白文本和空用途，编码时加入模型特殊 token，返回完整计数。计数超过 8192 也如实返回，并由 `exceedsContext()` 标记，而不是截断或执行 Embedding。
 6. `close()` 幂等释放原生资源；关闭后的调用以 `RAG_TOKENIZATION_FAILED` 明确失败。
 
+Task 6 的直接调用方式是：
+
+```java
+RagChunkingResult result = new RagTextChunker(
+        ragTokenCounter,
+        RagChunkingOptions.defaults()
+).chunk(segmentationResult);
+```
+
+`chunk` 按以下顺序执行：
+
+1. 逐文档、逐章节处理，不把不同标题路径的正文合并在同一个 chunk 中。
+2. 把空白块附到它后面的非空结构块，形成可追踪的完整单元；纯尾随空白不单独生成无意义向量。
+3. 把文档名或章节 `headingPath` 变成标题上下文，并在每次候选组合时用官方 tokenizer 计算“标题 + 原始 Markdown”的真实 token 数。
+4. 在达到 512 token 后优先结束当前组；若加入下一个完整块会超过 768，也先结束当前组。表格、代码、列表和段落都不从内部截断。
+5. 后续组从前一组尾部选择尽可能多的完整单元作为 overlap，但 overlap 自身最多 96 token，加入后整个 chunk 仍不能超过 768。overlap 不跨章节，也不跨过一个超长块。
+6. 单个非空结构块连同标题超过 768 时不生成超限 chunk，而是进入 `RagOversizedBlock`。普通非空 block 必须进入 chunk 或这个诊断，两者之外没有静默丢失路径。
+7. chunk ID 根据文档、章节、顺序与 block ID 计算 SHA-256；相同输入和配置会得到稳定顺序与稳定 ID。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
@@ -344,6 +377,8 @@ Token 计数有两层失败：
 本机 `bge-m3` 是约 566.70M 参数的 BERT Embedding 模型，Ollama 中为 F16、约 1.2 GiB，模型上下文为 8192 token，输出固定为 1024 维。Task 4 每次最多接收配置的 8 条文本，但它不负责把长文切到 8192 token 以内，也不自动拆成多批。未来更换模型或 provider 时，只要模型名称、向量算法或维数变化，就必须重建全部向量索引；不同模型生成的向量不能混在同一索引中比较。
 
 Task 5 的官方 `tokenizer.json` 为 17,098,108 字节，固定 SHA-256 为 `21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08`。它不会提交到 Git，也不会被应用自动下载；新环境需要由部署步骤单独获取并核验。计数器用 `synchronized` 保护原生句柄，正确性优先于并行吞吐；当前每库 300–1000 篇短文档可先顺序计数，最终链路明确后再用真实语料建立性能基线。
+
+Task 6 会为候选组合反复调用 tokenizer，以正确性和可调试性优先。真实 378 篇规范文档生成 3,530 个 chunk，P50=132、P95=523、最大 767 token；这说明很多章节本身较短，512 是目标而不是强制下限。58 个超长块没有生成向量：33 个表格、22 个围栏代码、3 个列表。它们必须在独立 Task 中按结构类型拆分，不能在索引阶段直接忽略。
 
 ## 7. 自动化与人工验证
 
@@ -405,6 +440,21 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 ```
 
 前置条件是本地文件摘要匹配，并启动 Ollama 且存在 `bge-m3:latest`。预期 3/3 通过、没有 `modelMaxLength: 512` 警告。失败时先运行 `Get-FileHash -Algorithm SHA256 .rag-models\bge-m3\tokenizer.json`，再检查 `http://127.0.0.1:11434/api/tags`；测试不修改知识库、数据库或索引，无需清理。
+
+Task 6 的规则测试与真实语料人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Dtest=RagTextChunkerTests,RagChunkingDomainTests' test
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Drag.snapshot.root=C:\Users\Administrator\Desktop\output\exported' `
+  '-Drag.tokenization.tokenizer-path=.rag-models/bge-m3/tokenizer.json' `
+  '-Dtest=RagTextChunkingRealCorpusSmokeTests' test
+```
+
+第一条预期 9/9 通过。第二条不需要启动 Ollama或联网，只要求真实 exported 和官方 tokenizer 文件；预期打印文档数、chunk 数、P50/P95/最大 token 和超长类型，并通过“所有普通块已进入 chunk 或诊断”的覆盖断言。失败时收集控制台统计和 surefire 报告；测试只读快照，不写数据库或索引，无需清理。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -471,4 +521,17 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 - 自动化证据：默认定向测试 14 个，11 通过、0 失败、0 错误、3 个真实 smoke 跳过；显式官方 tokenizer + 本机 Ollama 校准 3/3 通过；完整 `mvn test` 共 249 个测试，240 通过、0 失败、0 错误、9 个条件 smoke 跳过。
 - 兼容性：没有修改 `application.yml`、数据库、Controller、Task 1–4 契约或 exported。新增依赖只在启用或直接构造计数器时加载原生 tokenizer；普通应用仍可在没有模型文件、没有 Ollama 的环境启动。
 - 人工验证：运行本节命令，检查 3/3 和 `BUILD SUCCESS`；文件摘要不匹配时计数器应拒绝启动，不能通过修改预期摘要绕过。测试结束只释放进程内资源，不产生需要清理的数据。
-- 后续边界：Task 5 待用户验收。验收前不开始最终切块；最大 chunk token、overlap、标题上下文注入和超长表格/代码拆分仍需作为下一小 Task 单独规划并审批。
+- 后续边界：Task 5 已由用户验收并提交。Task 6 使用本计数器控制基础 chunk，仍不负责拆分超长表格、代码和列表。
+
+## 13. Task 6 实现记录：基础结构化切块
+
+- 背景：Task 3 只有结构地图，Task 5 只有精确尺子；若直接把章节或块送去 Embedding，短块会过碎，长块又可能超过模型限制，来源和 overlap 也没有统一契约。
+- 目标与验收：生成不跨章节、默认不超过 768 token 的稳定 chunk；标题路径计入模型输入；overlap 只复用完整块且最多 96 token；所有普通内容可追踪，超长结构不静默截断。
+- 方案取舍：采用结构优先的贪心组装，不采用固定字符窗口、句子正则或递归字符串切分。512 只是结束当前组的目标，768 才是硬限制；这样优先保留 Markdown 表格、代码、列表和段落完整性。真实超长结构先诊断，再按类型单独设计。
+- 关键实现：`RagTextChunker` 是无 Spring 注解的具体方法类；四个 domain record 分别承载配置、chunk、超长块和汇总。没有新增依赖、配置文件、Service/Impl、Controller、数据库或索引。
+- 数据流：`RagSegmentationResult` 进入切块器；章节内结构块变为单元并按 token 组合；后续组可复用前组尾部完整单元；结果中的 `embeddingText` 供未来向量生成，document/section/block/offset 元数据供索引、引用和排障。
+- 正确性边界：每次最终文本都重新精确计数；配置硬上限不能超过 tokenizer 上下文；overlap 同时受 96 和 768 双重限制；超长块是 overlap 屏障。测试验证每个非空 block ID 至少出现在 chunk 或 oversized 中。
+- 自动化证据：规则与 domain 测试 9/9 通过。真实 Task 1→2→3→5→6 联合 smoke 处理 378 篇规范文档，生成 3,530 个 chunk，P50=132、P95=523、最大 767；58 个超长结构为 TABLE=33、FENCED_CODE=22、LIST=3；内容覆盖与全部上限断言通过。完整 `mvn test` 共 259 个测试，249 通过、0 失败、0 错误、10 个条件 smoke 跳过。
+- 兼容性：没有修改 Task 1–5 契约、exported、`application.yml`、数据库或其他业务模块；默认规则只存在于显式构造的 `RagChunkingOptions` 中，应用启动不会自动扫描或切块。
+- 人工验证：执行本节两条命令。真实 smoke 不调用 Ollama；若 chunk 最大值超过 768 或内容覆盖失败，应先检查 tokenizer 文件和 `RagTextChunker` 组合逻辑，不能通过放宽断言掩盖。
+- 后续边界：Task 6 已由用户验收。下一步推荐优先处理 58 个超长结构，保证全部文本都能进入 Embedding；Task 7 方案仍需单独审批，当前没有实现类型化拆分或索引。
