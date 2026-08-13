@@ -71,3 +71,8 @@ document-delivery:
   max-documents-per-job: ${DOCUMENT_DELIVERY_MAX_DOCUMENTS_PER_JOB:1000}
   max-package-size-bytes: ${DOCUMENT_DELIVERY_MAX_PACKAGE_SIZE_BYTES:1073741824}
   max-attachment-size-bytes: ${DOCUMENT_DELIVERY_MAX_ATTACHMENT_SIZE_BYTES:${DINGTALK_MAX_ATTACHMENT_SIZE_BYTES:104857600}}
+
+rag:
+  index:
+    enabled: ${RAG_INDEX_ENABLED:false}
+    root-directory: ${RAG_INDEX_ROOT_DIRECTORY:./data/rag-index}

@@ -6,8 +6,8 @@
 
 - 目标用户：通过后端接口获取钉钉知识库离线文档包或后续文本问答结果的内部系统，以及维护该链路的后端开发者。
 - 解决的问题：统一处理钉钉 Wiki 定时同步、路径定位、异步导出、内容本地化、增量缓存、安全下载、客户端隔离和 ZIP 交付；当前开始建设 exported 快照到文本 RAG 的可调试链路。
-- 最终效果：系统能按指定时段自动同步 Wiki；已授权调用方能获取离线 ZIP；后续文本 RAG 能基于多个知识库给出有来源的答案。当前完成 RAG 快照读取、保守规范化、精确去重、Markdown 结构解析、精确 token 计数、结构化切块和顺序 Embedding 批处理，尚不能持久化向量、索引、检索或回答。
-- 当前 MVP：既有导出/交付来源仅支持 `DINGTALK_WIKI` 与 `REFRESH_IF_STALE`；RAG 当前实现纯 Java 全量读取、内存精确去重、Markdown AST 结构解析、官方 tokenizer、512/768/96 token 切块规则，以及通过统一客户端顺序生成 chunk 向量的批处理方法；本地实现仍是默认关闭的 Ollama + `bge-m3`。
+- 最终效果：系统能按指定时段自动同步 Wiki；已授权调用方能获取离线 ZIP；后续文本 RAG 能基于多个知识库给出有来源的答案。当前完成 RAG 快照读取、保守规范化、精确去重、Markdown 结构解析、精确 token 计数、结构化切块、顺序 Embedding 批处理和 Lucene 全量索引原子发布，尚不能检索或回答。
+- 当前 MVP：既有导出/交付来源仅支持 `DINGTALK_WIKI` 与 `REFRESH_IF_STALE`；RAG 当前实现纯 Java 全量读取、内存精确去重、Markdown AST 结构解析、官方 tokenizer、512/768/96 token 切块规则、统一 Embedding 批处理，以及同时保存 SmartCN 文本字段和 HNSW 向量字段的不可变 Lucene 版本；本地模型仍是默认关闭的 Ollama + `bge-m3`。
 - 明确非目标：RAG 首版暂不做权限/ACL、OCR、图片理解、多模态检索、GraphRAG、Agentic RAG 和前端；既有导出暂不做多文档来源、对象存储、分布式队列、任务取消/续跑、`USE_CACHE` 和 `FORCE_REFRESH`。
 - 完成标准：客户端能创建、查询和下载自己的任务；越权、幂等冲突、过期、超限、危险路径和不安全下载均有确定行为；自动测试通过。
 
@@ -22,9 +22,9 @@
 
 ## 架构事实
 
-- 技术栈：Spring MVC、Jakarta Validation、MyBatis、Flyway、MySQL、Apache HttpClient 5、Springdoc/Knife4j、Lombok、flexmark、DJL Hugging Face tokenizers、JUnit 5、H2。
+- 技术栈：Spring MVC、Jakarta Validation、MyBatis、Flyway、MySQL、Apache HttpClient 5、Springdoc/Knife4j、Lombok、flexmark、DJL Hugging Face tokenizers、Apache Lucene 10.5.1、JUnit 5、H2。
 - 大模块：`scheduledsync` 负责按时创建同步 Job；`dingtalk` 负责把远端 Wiki 变成本地缓存和 exported 快照；`documentdelivery` 负责把缓存安全交付给外部客户端；`rag` 逐步把 exported 转为可检索、可回答的文本知识。
-- 依赖方向：`scheduledsync` 和 `documentdelivery` 都调用 `dingtalk`；`rag` 只读取 `dingtalk` 产出的 exported 文件契约，不反向调用导出服务。RAG 内部规划为 ingestion -> processing（规范化/去重、结构解析与切块已实现）-> embedding（统一客户端、Ollama 适配和顺序批处理已实现）-> index -> retrieval -> rerank -> answer -> evaluation。
+- 依赖方向：`scheduledsync` 和 `documentdelivery` 都调用 `dingtalk`；`rag` 只读取 `dingtalk` 产出的 exported 文件契约，不反向调用导出服务。RAG 内部规划为 ingestion -> processing（规范化/去重、结构解析与切块已实现）-> embedding（统一客户端、Ollama 适配和顺序批处理已实现）-> index（Lucene 全量原子发布已实现）-> retrieval -> rerank -> answer -> evaluation。
 - 关键决策：客户端级数据隔离；幂等唯一键 `(client_id,idempotency_key)`；文档缓存通过 staging 原子发布；ZIP 只读取受信导出记录并限制路径和大小；单实例启动时统一终结上一 JVM 遗留的活动导出 Job 和文档。
 - 扩展边界：`DingtalkClient`、`DocumentPathResolveService`、`DocumentPackageService` 分别隔离外部 API、来源解析和打包实现。
 
@@ -35,23 +35,23 @@
 | 钉钉文档导出 | 路径发现、收集、导出、转换、增量缓存、安全下载、进度和启动恢复 | 已实现；自动测试覆盖，真实租户待验收 | 钉钉 OpenAPI、MyBatis、本地文件 | `docs/modules/01-dingtalk-export.md` | 真实租户联调与生产容量基线 |
 | 文档交付 | 客户端鉴权、路径授权、幂等、导出编排、ZIP、下载、清理和恢复 | 已实现；自动测试覆盖，真实客户端待验收 | 钉钉导出模块、MyBatis、本地文件 | `docs/modules/02-document-delivery.md` | 真实客户端端到端验收 |
 | 定时同步 | Cron/时区触发、多 Wiki 路径提交、近期活跃 Job 去重和失败隔离 | 配置驱动 MVP 已实现；真实时钟和租户待验收 | Spring 调度、钉钉导出模块、Job Mapper | `docs/modules/03-scheduled-sync.md` | 真实环境定时触发验收 |
-| 文本 RAG | 读取 exported，后续负责处理、索引、混合召回、精排、回答和评测 | Task 1–8 已实现并验收 | 本地 exported、flexmark、DJL tokenizer、Ollama `bge-m3`；后续 Lucene | `docs/modules/04-rag.md` | 规划 Task 9，获批前不实现 |
+| 文本 RAG | 读取 exported，后续负责处理、索引、混合召回、精排、回答和评测 | Task 1–9 已实现并验收 | 本地 exported、flexmark、DJL tokenizer、Ollama `bge-m3`、Lucene | `docs/modules/04-rag.md` | 规划 Task 10；获批前不实现 |
 
 共享 `common`、`component` 和 `config` 不是独立业务大模块；其实现按主要使用方记录在上述三份文档中。
 
 ## 当前工作
 
-- 当前里程碑：文本 RAG 分模块开发，已从 exported 打通到 chunk 向量生成；向量只在内存结果中，尚未建立 Lucene 索引。
-- 当前 Task：2026-08-13 RAG Task 8 Embedding 批处理及其“超长表格单元格安全拆分”补充已由用户验收；准备提交 Task 8，并且只规划 Task 9，没有开始 Lucene 或检索实现。
-- 所属大模块：文本 RAG，`RagChunkEmbeddingProcessor` 位于 `rag.component`；向量、失败批次和汇总结果分别由 `rag.domain.internal` 的独立 record 承载。
-- 验收标准：只发送 `embeddingText`；使用客户端声明的批量上限顺序调用；chunk ID 与向量稳定一一对应；首个失败批次后停止并返回已完成前缀；超长表格仅在安全边界拆分且原文区间连续；真实语料 3,667 条在 batchSize=8 时准确调用 459 批。
-- 允许范围：RAG client/component/domain、相关测试、真实 exported + tokenizer + 本地 Ollama smoke、RAG 模块文档与项目事实；未修改用户现有 `application.yml`、数据库、Controller 或既有业务链路。
-- 明确不做：重试、并发、进度持久化、Lucene、向量落库、索引、检索、精排、回答、评测、权限、OCR/图片和多模态。
-- 当前已完成：`RagEmbeddingClient.maxBatchSize()`、`RagChunkEmbeddingProcessor`、`RagChunkEmbedding`、`RagEmbeddingBatchFailure` 和 `RagChunkEmbeddingResult`；批次成功后才提交向量和 token 统计。表格拆分新增 `RagMarkdownTableCellSplitter` 与 `TABLE_CELL_SAFE_BOUNDARIES`，只在完整行超限时按安全单元格边界退化拆分。
-- 当前验证结果：Task 8 批处理组件与领域测试 9/9；补充切块与领域测试 22/22；3,667 个假向量输入以 batchSize=8 准确执行 459 批。真实 Task 1→8 链路生成 3,667 个合法 chunk、0 oversized、0 split failure；2 条真实短 chunk 以 batchSize=1 执行 2 批并得到 1024 维向量。完整回归结果见“验证状态”的最新记录。
-- 必须保持：只消费 `embeddingText`；完整结果覆盖全部输入；失败结果的向量只能是失败批次之前的连续前缀，失败起点必须等于已完成数量；上游诊断不得被当成成功或静默删除。
-- 下一步：提交已验收的 Task 8；随后提交 Task 9 的执行申请，用户确认前不实现索引。
-- 前置条件：后续索引必须同时消费 `RagChunkEmbeddingResult.embeddings` 和原 `RagTextChunk` 元数据，并在批次失败或仍有 split failure 时决定是否拒绝发布整个索引版本。
+- 当前里程碑：文本 RAG 分模块开发，已从 exported 打通到不可变 Lucene 索引版本；检索、精排和回答尚未实现。
+- 当前 Task：2026-08-13 RAG Task 9 已按“整批成功后原子发布索引”实现、完成自动验证、由用户验收并提交为 `167a1d9`；当前只规划 Task 10。
+- 所属大模块：文本 RAG，`RagLuceneIndexPublisher` 与 `RagLuceneDocumentFactory` 位于 `rag.index`；配置位于 `config`，manifest、发布结果和索引来源快照位于 `rag.domain.internal`。
+- 验收标准：一个 chunk 对应一个 Lucene document；SmartCN 文本、1024 维向量、知识库过滤字段和完整来源元数据可重开；任何不完整或错位输入都拒绝；只有 staging 构建及重开校验全部成功后才原子切换 `CURRENT`；旧版本继续保留。
+- 允许范围：Lucene 依赖、RAG index/config/domain、公共索引错误码、`application.yml` 的 `rag.index` 配置块、相关测试、真实 exported 容量 smoke 与两份 RAG 文档；用户原有 DingTalk 配置改动必须保留且不属于 Task 9。
+- 明确不做：查询 API、BM25/向量召回执行、RRF、rerank、回答、评测、增量索引、旧版本清理、权限、OCR、图片和多模态。
+- 当前已完成：默认关闭且可由环境变量覆盖的索引配置；SmartCN + cosine HNSW 文档映射；`.staging -> versions/<version>` 原子移动；`CURRENT` 原子替换；manifest、文件锁、进程锁、重开计数和维度校验。
+- 当前验证结果：Task 9 配置与发布规则 8/8；真实 378 篇规范文档、459 条来源、3,667 个 chunk/向量、1024 维全部写入并重开验证，最后一次临时目录发布约 3.53 秒；完整回归 298 个测试中 285 通过、13 个条件测试跳过、0 失败、0 错误。
+- 必须保持：索引只接受 `completed=true` 且零上游诊断的完整 Embedding；chunk ID、顺序、数量、维数和来源必须完全匹配；模型或维数变化必须发布全新完整版本；`CURRENT` 不能指向 staging 或半成品。
+- 下一步：形成 Task 10 详细执行申请，未确认具体范围前不实现。
+- 前置条件：后续检索必须只通过 `CURRENT` 定位一个完整版本，并在请求范围内用 `workspace_key` 过滤；Task 9 本身没有暴露检索入口。
 
 ## 已完成 Task 索引
 
@@ -76,6 +76,7 @@
 | 2026-08-13 RAG Task 6：基础结构化切块 | 文本 RAG | 按章节和完整 Markdown 块生成带标题上下文、来源区间与受限 overlap 的模型输入；超长结构显式诊断 | 规则 9/9；真实 378 篇生成 3,530 个 chunk，最大 767 token，58 个超长块 | `docs/modules/04-rag.md` |
 | 2026-08-13 RAG Task 7：超长结构类型化拆分 | 文本 RAG | 表格按行、代码按空行组/完整行、列表按顶层项拆分，模型上下文与真实原文区间分离 | 规则与 domain 17/17；真实 57/58 个超长结构转为 133 个合法片段，1 个单行表格明确诊断；完整 267/0/0/10 | `docs/modules/04-rag.md` |
 | 2026-08-13 RAG Task 8：Embedding 顺序批处理与超长表格补充 | 文本 RAG | 按客户端上限顺序生成向量；补充把最后一个超长表格单元格按安全边界拆开，消除真实语料缺口 | 批处理 9/9；切块 22/22；3,667/459 批；真实 2 条/2 批/1024 维、0 上游失败；用户已验收 | `docs/modules/04-rag.md` |
+| 2026-08-13 RAG Task 9：Lucene 全量索引与原子发布 | 文本 RAG | 将完整 chunk/向量/来源写入不可变 Lucene 版本，校验后原子切换 `CURRENT` | 定向 8/8；真实 378/459/3,667/3,667/1024；完整 285 通过、13 跳过；用户已验收 | `docs/modules/04-rag.md` |
 
 ## 用户决定
 
@@ -87,7 +88,7 @@
 | 当前存储 | MySQL 状态 + 本地文件 | 与现有缓存、打包和清理实现一致 |
 | 定时同步首版 | Spring 配置驱动，默认关闭 | 符合当前单实例模型，避免提前引入计划表和分布式调度 |
 | 导出重启恢复 | 启动时终结旧活动状态，不续跑 | 进程内线程池无法恢复原 Future；明确失败比长期假活跃更可靠 |
-| RAG 首版架构 | 单实例使用嵌入式 Apache Lucene，规划 BM25 + HNSW + RRF + reranker | 当前规模为每库约 300–1000 篇短文档，OpenSearch 运维成本没有收益；Lucene 尚未在 Task 1 引入 |
+| RAG 首版架构 | 单实例使用嵌入式 Apache Lucene，规划 BM25 + HNSW + RRF + reranker | 当前规模为每库约 300–1000 篇短文档，OpenSearch 运维成本没有收益；Task 9 已实现索引持久化，检索阶段未实现 |
 | RAG ingestion 去重 | 保留所有文档和引用出现位置，不在读取阶段去重 | 避免丢失知识库、路径和父引用语义；规范化与去重由 processing 决定 |
 | RAG 暂缓能力 | 首版不做权限/ACL、OCR、图片理解和多模态 | 用户明确要求分阶段聚焦文本效果；这些能力不能被误认为已经支持 |
 | RAG Task 1 代码结构 | 单一 `RagSnapshotReader` + `rag.domain`，不创建 `Service/Impl` | 当前没有 Controller 且只有一个文件系统实现；异常机制复用 common，RAG 专属扫描结果不进入 common |
@@ -105,6 +106,8 @@
 | RAG 类型化拆分策略 | 表格按完整行并为后续片段重复表头；围栏代码优先按空行组、再按完整代码行；列表按顶层项且嵌套内容随父项 | 重复上下文只进入 `embeddingText`，`rawMarkdown` 和 offset 始终指向真实连续原文；单个原子单位超限时不截断 |
 | RAG 超长表格单元格补充 | 仍先按完整数据行拆分；仅当单行超限时选择可隔离的最长单元格，按标点或空白安全边界贪心拆分 | 不切入 HTML、反引号代码、Markdown 链接、转义字符；表头和同行短列只重复到模型上下文，无安全边界仍明确失败 |
 | RAG Embedding 批处理 | 客户端声明单次最大批量；编排器默认顺序执行，首批失败后停止，不自动重试；返回成功前缀、失败位置和上游切块诊断 | 当前单机 CPU 模型和小规模语料优先可调试性；未来线上适配器可声明自己的容量，不改变编排调用方 |
+| RAG 索引发布 | 全量构建不可变版本，重开验证成功后原子移动版本目录并原子替换文本 `CURRENT` 指针 | 不允许部分成功看起来像完整知识库；旧版本保留，失败时原 `CURRENT` 不变 |
+| RAG 索引目录配置 | 继续放在原 `application.yml` 的 `rag.index` 下，默认 `./data/rag-index` 且关闭 | 部署时用 `RAG_INDEX_ENABLED` 和 `RAG_INDEX_ROOT_DIRECTORY` 覆盖；Java 代码不写死环境路径 |
 
 ## 风险与技术债
 
@@ -119,7 +122,7 @@
 | 定时同步仅适合单实例 | 多实例同时到点时，查询和插入之间存在重复 Job 窗口 | MVP 限制 | 多实例部署前引入数据库抢占或持久化调度器 |
 | 导出启动恢复仅适合单实例 | 新实例会把共享数据库中启动边界前的活动 Job 视为上一 JVM 遗留任务，可能误伤其他仍存活实例 | 明确部署约束 | 多实例部署前增加实例所有权、心跳和抢占协议 |
 | 定时计划由配置管理 | 修改需重启，停机错过不补跑，无独立运行历史和告警 | MVP 限制 | 出现在线管理或审计需求后增加计划/运行表与管理 API |
-| RAG 当前到内存向量边界 | 3,667 个合法 chunk 可顺序批量生成向量；真实语料当前无 oversized/split failure，但仍没有持久化、索引、检索或回答 | Task 8 与超长表格补充已验收 | Task 9 单独设计索引版本发布规则，不能把部分成功结果当成完整索引 |
+| RAG 当前到索引边界 | 3,667 个合法 chunk/向量可发布为完整 Lucene 版本；仍没有查询入口、混合召回、精排或回答 | Task 9 已实现并验收 | 检索必须通过 `CURRENT` 打开完整版本，并按知识库字段过滤 |
 | RAG 本地 Embedding 依赖 | 启用后依赖 Ollama 进程和本机模型；当前 CPU 推理不构成生产 SLA | 默认关闭；真实 `bge-m3` 已冒烟 | 部署时检查进程、模型版本和资源，线上 adapter 另立 Task |
 | RAG 本机内存余量 | 14 GiB 可见内存下，IDEA 约 3.1 GiB、Ollama 模型 runner 约 1.26 GiB，再叠加测试 JVM 曾耗尽 Windows 分页文件提交额度 | 关闭 IDEA 后真实 smoke 和完整回归通过；不是 Task 8 逻辑失败 | 本地跑真实模型时关闭高占用程序或增大系统分页文件；Maven 使用 512 MiB 堆和串行 GC |
 | RAG 本地 tokenizer 资源 | 启用 token 计数时必须存在匹配摘要的 17,098,108 字节官方文件；文件不会随 Git 分发 | 默认关闭；本机文件与远端摘要已核对 | 部署流程显式下载并校验，不能关闭摘要检查 |
@@ -128,6 +131,8 @@
 | RAG 全量 AST 解析 | 规范正文、AST、章节和块原文同时占用内存；复杂大文档节点较多 | 真实 378 篇、最长约 39K 字符已验证，未测 1000 篇峰值内存 | 最终索引链路确定后做容量基线，必要时逐文档处理并及时释放 AST |
 | 文本 RAG 忽略图片语义 | Markdown 图片链接可留在正文，但图片内容不可检索 | 用户确认暂缓 OCR/图片模块 | 后续单独设计多模态 ingestion，不混入文本 Task |
 | RAG 超长结构块 | Task 7 当时的 1 个超长表格单行已在 Task 8 补充中安全转换为 4 个单元格片段 | 真实语料现在 137 个结构片段、0 oversized、0 split failure | 新语料若没有安全边界或标记不完整，仍保留 `ATOMIC_PART_EXCEEDS_LIMIT`，不得硬切或静默忽略 |
+| RAG 索引版本保留 | 每次成功发布保留旧的不可变 `versions/idx_*`，当前没有自动清理 | 可回看和回退，但长期运行会持续占用磁盘 | 有真实发布频率和磁盘基线后单独设计保留/清理 Task |
+| RAG 原子发布文件系统 | 版本目录和 `CURRENT` 都要求文件系统支持原子移动 | 不支持时明确拒绝发布；`CURRENT` 切换失败可能留下未被引用的完整版本，但不会暴露半成品 | 部署前在目标卷运行人工发布测试；清理孤立完整版本另立 Task |
 
 ## 验证状态
 
@@ -153,6 +158,9 @@
 - Task 8 超长表格补充定向验证：切块规则与 domain 22/22 通过，覆盖闭合/畸形 HTML、反引号代码、Markdown 链接目标、转义管道、无首尾竖线表格、多数据行连续 offset、稳定结果和无安全边界失败；批处理组件与 domain 9/9 继续通过。容量契约更新为 3,667 条、batchSize=8、459 批，前 458 批各 8 条、末批 3 条。
 - Task 8 超长表格补充真实验证：378 篇规范文档生成 3,667 个 chunk，P50=136、P95=582、最大 768；58 个超长结构全部安全转换为 137 个片段，策略为表格行 75、表格单元格 4、代码 52、列表 6；0 oversized、0 split failure。真实 Embedding 小样本返回 2 个 1024 维向量、42 tokens、约 2.0 秒，且上游诊断均为 0。
 - 最近完整回归：2026-08-13 使用 Java 21、Maven 3.8.6、512 MiB 测试堆和串行 GC 运行 `mvn test`，共 282 个测试，271 通过、0 失败、0 错误、11 个条件 smoke 跳过；切块与真实 Ollama smoke 已分别显式启用验证。
+- Task 9 定向验证：`RagIndexConfigurationTests` 与 `RagLuceneIndexPublisherTests` 共 8/8 通过；覆盖默认关闭与可移植路径、部署路径绑定、文本/向量/来源可重开、知识库精确过滤、第二版本切换、旧版本保留，以及不完整 Embedding、ID 错位、缺少来源、上游诊断的发布拒绝。
+- Task 9 真实容量验证：Task 1→7 对真实 exported 得到 378 篇规范文档、459 条来源和 3,667 个 chunk；使用按 chunk ID 确定生成的 3,667 个 1024 维测试向量发布到 JUnit 临时目录，最后一次约 3.53 秒完成。重开后文档/向量数、维数、manifest 反序列化、`CURRENT` 和知识库过滤字段全部通过；该测试不调用 Ollama，也不污染正式索引目录。
+- 最近完整回归：2026-08-13 使用 Java 21、Maven 3.8.6、768 MiB 测试堆和串行 GC运行 `mvn test`，共 298 个测试，285 通过、0 失败、0 错误、13 个条件 smoke 跳过；`git diff --check` 通过。Lucene 仅提示可选的 `jdk.incubator.vector` 性能优化，未作为正确性前提。
 - 容量命令：`mvn -Dsmoke.enabled=true -Dsmoke.doc-count=1000 -Dtest=DingtalkExportCapacitySmokeTests test`。
 - 尚未验证：真实钉钉端到端、生产 MySQL 与磁盘、多实例并发、真实网络故障、生产性能基线。
 - 人工验收：仓库中没有可证明已经完成的真实环境验收记录。
@@ -161,10 +169,10 @@
 
 - 入口：`README.md`、`pom.xml`、`src/main/resources/application.yml`。
 - 当前 Task 文档：`docs/modules/04-rag.md`；上游 exported 契约见 `docs/modules/01-dingtalk-export.md`，既有交付与定时模块分别见 `docs/modules/02-document-delivery.md`、`docs/modules/03-scheduled-sync.md`。
-- 关键代码：当前 RAG Task 见 `RagChunkEmbeddingProcessor`、`RagEmbeddingClient.maxBatchSize()`、`RagChunkEmbeddingResult`、`RagEmbeddingBatchFailure`；上游见 `RagSnapshotReader`、`RagDocumentCanonicalizer`、`RagMarkdownSegmenter`、`BgeM3TokenCounter`、`RagTextChunker`；既有业务链路见 `ReadableDocumentSnapshotPublisher`、`DingtalkMarkdownExportServiceImpl`、`DingtalkScheduledSyncService` 和 `DocumentDeliveryServiceImpl`。
+- 关键代码：当前 RAG Task 见 `RagLuceneIndexPublisher`、`RagLuceneDocumentFactory`、`RagIndexProperties`、`RagIndexManifest`；上游见 `RagChunkEmbeddingProcessor`、`RagSnapshotReader`、`RagDocumentCanonicalizer`、`RagMarkdownSegmenter`、`BgeM3TokenCounter`、`RagTextChunker`；既有业务链路见 `ReadableDocumentSnapshotPublisher`、`DingtalkMarkdownExportServiceImpl`、`DingtalkScheduledSyncService` 和 `DocumentDeliveryServiceImpl`。
 - 数据：`src/main/resources/db/migration/V1__*.sql` 至 `V9__*.sql`、`src/main/resources/mapper/*.xml`。
 - 测试：`src/test/java/com/example/dataplatform`。
-- 下一步前确认：Task 8 已由用户验收并准备提交；Task 9/Lucene/索引尚无执行批准，只能形成执行申请，不能自动实现。
+- 下一步前确认：Task 9 已提交为 `167a1d9`；Task 10 具体执行范围仍需形成可审核申请并获确认。
 
 ## 2026-08-10 可读目录镜像事实
 

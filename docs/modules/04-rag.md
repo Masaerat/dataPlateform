@@ -15,14 +15,14 @@
   -> rag.component 基础结构化切块（Task 6 已实现）
   -> rag.component 超长结构类型化拆分（Task 7 已验收）
   -> rag.component Embedding 顺序批处理（Task 8 已验收）
-  -> rag.index BM25 与向量索引（未实现）
+  -> rag.index Lucene 文本/向量全量索引与原子发布（Task 9 已验收）
   -> rag.retrieval 混合召回（未实现）
   -> rag.rerank 精排（未实现）
   -> rag.answer 上下文组装与回答（未实现）
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 再由 `RagChunkEmbeddingProcessor` 负责把合法 chunk 按客户端容量顺序送入模型。本地或线上模型的 HTTP 差异留在模型适配器中，批量编排不依赖 Ollama。当前只有本地 Ollama Embedding 和 `bge-m3` tokenizer 可用，向量只返回在内存结果中，不能据此认为索引或检索已经实现。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本。本地或线上模型的 HTTP 差异留在模型适配器中，索引发布不依赖 Ollama 协议。当前已能落盘索引，但没有查询方法或 Controller，不能据此认为混合召回和回答已经实现。
 
 ## 2. 当前范围
 
@@ -73,7 +73,7 @@ Task 5 提供与当前模型一致的本地 token 计数边界：
 - DJL 加载参数显式设置 `truncation=false` 和 `modelMaxLength=8192`。这不是让超长输入合法，而是确保计数器能先得到真实完整长度，再由调用方根据 `exceedsContext()` 决定拆分；不会在 512 或 8192 处静默截断。
 - Task 5 只造“尺子”，不决定检索块应为多少 token、如何 overlap、标题是否重复注入或超长表格怎样拆分。这些属于后续最终切块 Task。
 
-Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。Task 8 只批量生成合法 chunk 的向量并保留上游诊断；其补充加固只为“单个表格数据行仍超限”增加安全单元格拆分。当前仍不负责进一步清洗、普通段落/HTML/引用的内部拆分、模糊或语义去重、重试、并发、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件；Task 6/7/8 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
+Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。Task 8 只批量生成合法 chunk 的向量并保留上游诊断；其补充加固只为“单个表格数据行仍超限”增加安全单元格拆分。Task 9 只负责 Lucene 全量落盘和版本发布。当前仍不负责进一步清洗、普通段落/HTML/引用的内部拆分、模糊或语义去重、Embedding 重试/并发、增量索引、旧版本清理、检索、RRF、精排、回答、评测、数据库状态、Controller、权限、OCR、图片理解和多模态。Task 4/5/9 使用 Spring 条件配置装配底层组件；Task 6/7/8 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -244,6 +244,33 @@ Task 8 的编排方法位于 `rag/component`，纯结果对象位于 `rag/domain
 
 完成结果必须覆盖所有输入，且不能带失败批次。未完成结果必须恰好尝试过一个失败批次；失败批次编号等于成功批次数，失败起点等于已完成向量数。因此调用方拿到部分结果时可以确定它只包含连续完成前缀，不会混入失败批次中的半批向量。所有集合不可修改，向量维数必须等于模型维数。
 
+### 4.11 Task 9 的索引对象
+
+Task 9 的方法位于 `rag/index`，配置位于 `config`，纯数据对象仍位于 `rag/domain/internal`：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagLuceneIndexPublisher` | 校验 Task 6–8 的完整结果，在 staging 中全量写索引，重开核对后原子发布版本并切换 `CURRENT` |
+| `RagLuceneDocumentFactory` | 把一个 `RagTextChunk`、对应 `RagChunkEmbedding` 和规范文档来源映射为一个 Lucene `Document` |
+| `RagIndexProperties` | 保存 `enabled` 和索引根目录；默认关闭，默认相对路径为 `data/rag-index` |
+| `RagIndexConfiguration` | 仅在 `rag.index.enabled=true` 时把发布器注册为 Spring Bean |
+| `RagIndexedSource` | 把文件系统 `Path` 转为可稳定写入 JSON 的来源快照，同时保留知识库、路径、UUID、引用层级、warning 与原始哈希 |
+| `RagIndexManifest` | 保存 schema、版本 ID、创建时间、模型、chunk/向量/文档/来源数量和 prompt token 总数 |
+| `RagIndexPublication` | 返回已发布 manifest、不可变版本目录和 `CURRENT` 文件位置 |
+
+一个 chunk 对应一个 Lucene document。`embedding_text` 使用 `SmartChineseAnalyzer` 建倒排索引，为后续 BM25 留入口；`embedding_vector` 使用 `KnnFloatVectorField`、`FLOAT32` 和 cosine similarity 建 HNSW 向量字段。`chunk_id`、`document_id`、章节、offset、token、原始 Markdown 与内容哈希可回溯；每个来源的 `workspace_key`、`workspace_name`、`source_path`、`dentry_uuid`、`doc_name` 都以精确 `StringField` 重复写入，因此一个去重文档同时属于多个知识库时，后续能在任一来源知识库下过滤命中。完整主来源与全部来源另以 JSON 存储，避免展示时丢失引用语义。
+
+`application.yml` 中的配置为：
+
+```yaml
+rag:
+  index:
+    enabled: ${RAG_INDEX_ENABLED:false}
+    root-directory: ${RAG_INDEX_ROOT_DIRECTORY:./data/rag-index}
+```
+
+默认关闭意味着应用启动不会创建发布器，也不会创建目录。部署时用环境变量设置开关和根目录，不需要修改 Java；相对默认值以应用工作目录为基准。不要把索引目录放进 `exported`，也不要让两个独立应用实例同时把它当作可共享的分布式索引。
+
 ## 5. 代码入口与执行顺序
 
 入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
@@ -405,6 +432,44 @@ RagChunkEmbeddingResult result = new RagChunkEmbeddingProcessor(ragEmbeddingClie
 5. 第一个批次抛出运行异常或返回无效结果后立即停止，不调用后续批次。成功前缀和 token 合计不包含失败批次；公共 `BusinessException` 原样保留错误码，其他运行异常记为 `INTERNAL_ERROR`。
 6. 无论成功还是失败，Task 7 留下的 `oversizedBlocks` 和 `splitFailures` 都原样进入汇总结果。它们不是 Embedding 请求输入，也不能因为合法 chunk 已生成向量就被当成“全语料完成”。
 
+Task 9 的直接调用方式是：
+
+```java
+RagIndexPublication publication = ragLuceneIndexPublisher.publish(
+        chunkingResult,
+        embeddingResult,
+        canonicalResult.documents()
+);
+Path currentIndex = ragLuceneIndexPublisher.currentIndexDirectory();
+```
+
+一次发布按以下顺序执行：
+
+1. 在任何目录写入前检查 `chunkingResult`、`embeddingResult` 和规范文档列表。Embedding 必须 `completed=true`，不能带失败批次；切块结果和 Embedding 汇总都必须是零 oversized、零 split failure。
+2. 核对 chunk 数、向量数、`inputChunks`、每个全局序号、chunk ID、ID 唯一性、模型维数和规范文档来源。任一点不匹配都抛 `RAG_INDEX_INPUT_INVALID`，不会创建索引根目录。
+3. 同一个 JVM 对规范化根路径加 `ReentrantLock`，再对根目录 `.publish.lock` 获取操作系统文件锁。这样同一进程和多个本机进程不会同时切换同一个索引。
+4. 生成 `idx_<UTC毫秒时间>_<输入摘要>` 版本 ID，在根目录 `.staging/` 下创建唯一临时目录。使用 SmartCN `IndexWriter` 按稳定 chunk 顺序写入文本、向量和来源字段。
+5. 写入 `manifest.json`，关闭 writer 后重新用 `DirectoryReader` 打开 staging；核对 Lucene document 数、所有叶段向量数量、`FLOAT32`、字节长度和模型维数。不能重开或数量不一致时归为 `RAG_INDEX_BUILD_FAILED`。
+6. 只在完整校验成功后，使用 `ATOMIC_MOVE` 把 staging 目录移动到 `versions/<versionId>`。文件系统不支持原子目录移动时以 `RAG_INDEX_PUBLISH_FAILED` 拒绝发布，不退化为普通移动。
+7. 将版本 ID 写入根目录临时指针文件并强制刷新，再用 `ATOMIC_MOVE + REPLACE_EXISTING` 替换 `CURRENT`。读者因此只会看到旧完整版本或新完整版本，不会看到 staging。
+8. 成功后返回版本目录和指针；旧 `versions/idx_*` 不删除。失败时尽力清理 staging，原 `CURRENT` 保持不变。若版本目录已经原子发布、但替换 `CURRENT` 失败，会留下一个未被指针引用的完整孤立版本；它不是半成品，当前 Task 不自动清理。
+
+实际目录是目录树，不是单个索引文件：
+
+```text
+<root-directory>/
+  CURRENT                         # 一行版本 ID
+  .publish.lock                   # 发布互斥锁
+  .staging/                       # 构建中的临时版本；成功后移走
+  versions/
+    idx_20260813095122673_abcd.../
+      segments_*                  # Lucene 自己管理的多个索引文件
+      _*.cfs / _*.si / ...
+      manifest.json
+```
+
+调用方不能猜最新目录名，应读取发布器的 `currentIndexDirectory()`；它会验证 `CURRENT` 格式、目录边界、存在性和符号链接安全。Task 9 没有自动监听 exported，也没有把 Task 1–8 串成定时任务，调用编排仍属于后续集成 Task。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
@@ -420,6 +485,13 @@ Token 计数有两层失败：
 - `RAG_TOKENIZATION_CONFIGURATION_INVALID`：模型、上下文、路径、文件大小、SHA-256 或 tokenizer 内容不合法；通常在显式启用 Bean 或直接构造计数器时发现。
 - `RAG_TOKENIZATION_FAILED`：已加载资源在编码或关闭时失败，或者关闭后仍被调用；空白文本和空用途属于调用参数错误，不包装成业务配置错误。
 
+索引发布有四层失败：
+
+- `RAG_INDEX_CONFIGURATION_INVALID`：索引根目录缺失、受管路径越界或关键路径是符号链接；先修部署路径，不应通过关闭检查绕过。
+- `RAG_INDEX_INPUT_INVALID`：Embedding 不完整、仍有上游诊断，或 chunk/向量/来源的数量、ID、顺序和维数不一致；必须回到切块或 Embedding 修复整批输入。
+- `RAG_INDEX_BUILD_FAILED`：Lucene 写入、manifest 序列化或重开验证失败；staging 不会成为 current。
+- `RAG_INDEX_PUBLISH_FAILED`：版本已存在、文件锁/指针读取失败、文件系统不支持原子移动或 `CURRENT` 不安全；旧 current 仍是唯一有效版本。
+
 当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描、全量内存规范化和 AST 结构解析，没有文件时间戳缓存、数据库增量状态或流式分批处理。结构结果会同时引用规范文档并保存章节/块原文，峰值内存随正文和 AST 节点数量增长。用户当前每个知识库约 300 到 1,000 篇文档，真实 378 篇规范文档已验证；若未来规模明显增长，再根据生产内存基线设计分批或增量处理。
 
 本机 `bge-m3` 是约 566.70M 参数的 BERT Embedding 模型，Ollama 中为 F16、约 1.2 GiB，模型上下文为 8192 token，输出固定为 1024 维。Task 4 每次最多接收配置的 8 条文本，但它不负责把长文切到 8192 token 以内，也不自动拆成多批。未来更换模型或 provider 时，只要模型名称、向量算法或维数变化，就必须重建全部向量索引；不同模型生成的向量不能混在同一索引中比较。
@@ -431,6 +503,8 @@ Task 8 根据客户端声明的批量上限自动拆批，当前默认 batchSize
 Task 5 的官方 `tokenizer.json` 为 17,098,108 字节，固定 SHA-256 为 `21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08`。它不会提交到 Git，也不会被应用自动下载；新环境需要由部署步骤单独获取并核验。计数器用 `synchronized` 保护原生句柄，正确性优先于并行吞吐；当前每库 300–1000 篇短文档可先顺序计数，最终链路明确后再用真实语料建立性能基线。
 
 Task 6/7 会为候选组合反复调用 tokenizer，以正确性和可调试性优先。Task 7 验收时，真实 378 篇规范文档生成 3,663 个 chunk，并留下 1 个约 1,500-token 的超长表格数据行。Task 8 补充把该行安全拆为 4 个 `TABLE_CELL_SAFE_BOUNDARIES` 片段；当前共 3,667 个 chunk，P50=136、P95=582、最大 768 token，137 个结构片段的策略为表格行 75、表格单元格 4、代码 52、列表 6，真实语料的 oversized 与 split failure 均为 0。新语料若缺少安全边界或标记不完整，仍会明确失败，不会硬切。
+
+Task 9 首版每次全量重建：不修改 current 版本，不在旧索引上逐条 update，也不清理历史版本。真实 3,667 个 chunk、3,667 个 1024 维向量在本机临时目录最后一次约 3.53 秒完成 Lucene 构建、重开验证和发布；这次测试使用确定性假向量隔离索引成本，不代表 Ollama 生成全量向量的耗时，也不是生产磁盘 SLA。Lucene 在未启用 `jdk.incubator.vector` 时仍正确工作，只会提示向量运算可进一步优化；是否加入 JVM 参数应在部署性能基线后决定。
 
 ## 7. 自动化与人工验证
 
@@ -527,6 +601,25 @@ $env:MAVEN_OPTS='-Xms64m -Xmx512m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorC
 ```
 
 第一条预期 9/9 通过，其中容量用例必须显示 3,667 条按 459 批完成。第二条前需启动 Ollama 并安装 `bge-m3:latest`，建议先关闭 IDEA；预期打印 `corpusChunks=3667, sampleChunks=2, batches=2, dimensions=1024, oversized=0, splitFailures=0`。真实 smoke 只选两条不超过 128 token 的真实 chunk、每批 1 条，用于证明 Task 1→8 的真实链路与稳定对应，不用本地 CPU 对 3,667 条做长时间推理。失败时查看断言中的 `RagEmbeddingBatchFailure`，并收集 surefire 报告、可用内存和 Ollama `/api/tags`；测试不写数据库或索引，无需清理业务数据。
+
+Task 9 的规则与真实容量人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+$env:MAVEN_OPTS='-Xms64m -Xmx768m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:CICompilerCount=2'
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' -q `
+  '-Dtest=RagIndexConfigurationTests,RagLuceneIndexPublisherTests' test
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' -q `
+  '-Dtest=RagLuceneIndexRealCorpusSmokeTests' `
+  '-Drag.snapshot.root=C:\Users\Administrator\Desktop\output\exported' `
+  '-Drag.tokenization.tokenizer-path=.rag-models/bge-m3/tokenizer.json' test
+```
+
+第一条预期 8/8 通过；它只写 JUnit 临时目录，并验证第二版本原子切换、旧版本保留，以及不完整、错位或有上游诊断的输入不会创建新根目录。第二条不要求 Ollama 或联网，预期打印 `documents=378, sources=459, chunks=3667, vectors=3667, dimensions=1024`；测试构造与真实 chunk 一一对应的确定性假向量，只验 Task 9 的持久化与发布，不假装验证模型语义质量。JUnit 会清理临时索引。
+
+部署目录的人工检查应使用一个专用测试目录，避免覆盖将来正式索引：先设置 `RAG_INDEX_ENABLED=true` 与 `RAG_INDEX_ROOT_DIRECTORY=<测试目录>`，通过调用代码执行一次完整 publish；随后检查 `CURRENT` 只含一个 `idx_*`，该目录位于 `versions`，`manifest.json` 数量和模型正确，`.staging` 为空。故意传入 `completed=false` 的结果时 `CURRENT` 必须不变。失败时收集四项：异常错误码与安全消息、`CURRENT` 内容、`versions`/`.staging` 目录清单、目标磁盘是否支持原子移动。测试目录确认无用后可整体删除；不要删除仍被 `CURRENT` 指向的正式版本。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -648,4 +741,20 @@ $env:MAVEN_OPTS='-Xms64m -Xmx512m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorC
 - 真实语料证据：378 篇规范文档生成 3,667 个 chunk，P50=136、P95=582、最大 768；137 个片段中新增 4 个 `TABLE_CELL_SAFE_BOUNDARIES`，0 oversized、0 split failure。真实 Ollama 小样本以 2 批返回 2 个 1024 维向量、42 tokens、约 2.0 秒，上游诊断为 0。
 - 兼容性与边界：没有新增依赖、配置、数据库、HTTP 接口或索引，没有修改用户的 `application.yml`。对将来确实无法安全拆分的表格仍返回显式诊断；本补充不处理普通段落、图片/OCR、并发 Embedding 或索引发布。
 - 人工验收：运行本节 Task 6/7 切块命令，检查 22/22 与真实 `3667/137/4/0/0`；再运行 Task 8 两条命令，检查 9/9、459 批以及真实 `3667/2/2/1024/0/0`。测试只读 exported，不写数据库和索引，无需清理。
-- 后续边界：本补充已与 Task 8 一起由用户验收。Task 9/Lucene 未获执行批准，当前只允许规划。
+- 当时的后续边界：本补充与 Task 8 验收时，Task 9/Lucene 尚未获执行批准，因此当时只允许规划；其后用户已单独批准并进入下方 Task 9 实现记录。
+
+## 17. Task 9 实现记录：Lucene 全量索引与原子发布
+
+- 背景：Task 8 的 3,667 个向量只存在于 JVM 内存，进程结束即丢失。若直接在一个固定 Lucene 目录中逐条写入并同时供查询读取，中途断电、向量批次失败或元数据错位都会让知识库看似更新成功，实际缺少部分内容。
+- 目标与验收：一个 chunk 对应一个可重开的 Lucene document，同时保存可做 BM25 的中文文本、可做 cosine HNSW 的向量、精确知识库过滤字段和完整来源；只有整批构建和校验成功才切换 current；失败不能改变旧 current。
+- 方案取舍：选用嵌入式 Lucene 10.5.1 的单物理索引，没有引入独立向量数据库或 OpenSearch。当前规模每库 300–1,000 篇短文档，一个索引即可通过重复 `workspace_key` 精确过滤；单独部署搜索集群只会增加运维和数据同步一致性成本。没有在 Task 9 实现 BM25/KNN 查询和 RRF，避免用“能写字段”冒充“检索效果已验证”。
+- 配置：`application.yml` 新增默认关闭的 `rag.index.enabled` 和默认相对目录 `./data/rag-index`；环境变量 `RAG_INDEX_ENABLED`、`RAG_INDEX_ROOT_DIRECTORY` 可覆盖。`RagIndexConfiguration` 只在启用时创建发布器，Java 中没有开发机绝对路径。用户原有 DingTalk 配置改动被完整保留，不属于本 Task。
+- 文档映射：`RagLuceneDocumentFactory` 写入 chunk/document/section/offset/token、原始 Markdown、模型文本、内容哈希和来源 JSON。`embedding_text` 用 SmartCN 分词；`embedding_vector` 用 `KnnFloatVectorField`、1024 维 `FLOAT32`、cosine。所有来源都写入精确过滤字段，因此正文跨知识库去重后仍能在任一来源知识库中命中。
+- 输入闸门：发布器要求 `completed=true`、无失败批次、切块和 Embedding 两侧均零上游诊断；chunk 与向量的数量、全局序号、ID、维数必须逐项一致，chunk ID 必须唯一，每个被索引文档必须有规范来源。错误在 `prepareRoot()` 之前发生，不会留下一个看似开始的版本。
+- 发布事务：进程路径锁和 `.publish.lock` 串行化发布；完整索引先写 `.staging`，随后写 manifest 并用 `DirectoryReader` 重开核对 document、vector、encoding 和 dimension；再原子移动到 `versions/idx_*`，最后通过临时文件原子替换 `CURRENT`。不支持 `ATOMIC_MOVE` 时拒绝发布，不用普通 move 降级。旧版本保持不可变并继续存在。
+- 失败与恢复：输入、配置、构建、发布分别使用四个公共错误码。构建失败尽力删除 staging；第二次非法发布测试证明旧 `CURRENT` 和旧版本不变。若完整版本已移动但 `CURRENT` 切换失败，可能留下未引用的完整版本，它不会对读者可见；自动清理与保留策略留给后续独立 Task。
+- 依赖处理：新增 `lucene-core` 与 `lucene-analysis-smartcn` 10.5.1。机器全局 Maven 设置把 `central` 镜像到缺少该版本的旧 HTTP Aliyun 仓库，因此项目 POM 用独立 ID 增加官方 HTTPS Maven Central；没有修改用户全局 Maven 配置。
+- 自动化证据：配置和发布测试 8/8 通过，覆盖默认/部署配置、SmartCN、存储字段、workspace 精确过滤、向量维数与数量、二次发布切换、旧版本保留，以及不完整 Embedding、ID 错位、缺来源和上游诊断拒绝。完整 `mvn test` 为 298 个：285 通过、13 个条件 smoke 跳过、0 失败、0 错误；`git diff --check` 通过。
+- 真实容量证据：真实 Task 1→7 得到 378 篇规范文档、459 条来源、3,667 个合法 chunk。测试按稳定 chunk ID 生成 3,667 个 1024 维非零假向量，在 JUnit 临时目录最后一次约 3.53 秒完成写入、manifest 落盘、重开和 current 解析；document/vector 数量、维数和知识库过滤命中全部正确。它没有调用 Ollama，因此证明的是索引容量与对应关系，不是向量语义效果。
+- 人工验收：先运行本节两条命令，检查 8/8 与 `378/459/3667/3667/1024`。部署目录测试时检查 `CURRENT -> versions/idx_*`、manifest 与空 staging；失败时收集错误码、current 和目录清单。Lucene 的 `jdk.incubator.vector` 警告只是可选性能优化，当前不要求修改 JVM 启动参数。
+- 兼容性与边界：没有数据库迁移、Controller、自动定时建索引、增量更新、查询、RRF、rerank、回答、ACL、OCR 或图片处理。当前历史版本不自动清理；索引模型变化必须整批重建。Task 9 已实现、完成验证、由用户验收并提交为 `167a1d9`；下一 Task 仍按独立范围推进。
