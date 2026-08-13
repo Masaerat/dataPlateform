@@ -8,9 +8,11 @@ import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStat
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportJobStatus;
 import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
 import com.example.dataplatform.dingtalk.domain.internal.ParsedWikiPath;
+import com.example.dataplatform.dingtalk.domain.internal.PublishedDocumentCache;
 import com.example.dataplatform.dingtalk.domain.internal.ResolvedWikiFolder;
 import com.example.dataplatform.dingtalk.mapper.DingtalkExportDocumentMapper;
 import com.example.dataplatform.dingtalk.mapper.DingtalkExportJobMapper;
+import com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher;
 import com.example.dataplatform.dingtalk.service.impl.DingtalkDocumentExportWorker;
 import com.example.dataplatform.dingtalk.service.impl.DingtalkDocumentTaskScheduler;
 import com.example.dataplatform.dingtalk.service.impl.DingtalkExportProgressService;
@@ -34,6 +36,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -70,13 +73,21 @@ class DingtalkExportCapacitySmokeTests {
         when(pathParser.parse("workspace/folder")).thenReturn(parsedWikiPath);
         when(pathResolver.resolve("operator-1", parsedWikiPath)).thenReturn(resolvedFolder);
         when(documentCollector.collect("operator-1", resolvedFolder, true)).thenReturn(newCollectedDocuments(DOC_COUNT));
-        when(worker.exportDocument(eq("operator-1"), any(), any(Path.class)))
+        when(worker.exportDocument(eq("operator-1"), any(), any(Path.class), any(AtomicBoolean.class)))
                 .thenAnswer(invocation -> {
                     DingtalkExportDocument document = invocation.getArgument(1);
                     document.setStatus(DingtalkExportDocumentStatus.SUCCESS);
                     document.setFinishedAt(LocalDateTime.now());
                     document.setLocalPath("E:/exports/smoke/" + document.getDocName());
                     return document;
+                });
+        ImmutableDocumentCachePublisher cachePublisher = mock(ImmutableDocumentCachePublisher.class);
+        when(cachePublisher.publish(any(Path.class), any(Path.class), eq("workspace"), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    String dentryUuid = invocation.getArgument(3);
+                    return new PublishedDocumentCache(
+                            Path.of("E:/exports/smoke/cache/workspace", dentryUuid, "smoke-version"),
+                            "smoke-version");
                 });
 
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -110,8 +121,7 @@ class DingtalkExportCapacitySmokeTests {
                     scheduler,
                     incrementalPlanner,
                     mock(com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper.class),
-                    new com.example.dataplatform.dingtalk.service.cache.ImmutableDocumentCachePublisher(
-                            new com.example.dataplatform.dingtalk.service.cache.DocumentCacheValidator(new ObjectMapper())),
+                    cachePublisher,
                     mock(com.example.dataplatform.dingtalk.service.cache.ReadableDocumentSnapshotPublisher.class),
                     Runnable::run,
                     new ObjectMapper(),

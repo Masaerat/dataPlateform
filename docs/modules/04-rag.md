@@ -11,6 +11,7 @@
   -> rag.processing 保守规范化与精确去重（Task 2 已实现）
   -> rag.processing Markdown 结构解析（Task 3 已实现）
   -> rag.client Embedding 模型适配边界（Task 4 已实现）
+  -> rag.component 官方 tokenizer 精确计数（Task 5 已实现）
   -> rag.processing token 尺寸控制与最终切块（未实现）
   -> rag.index BM25 与向量索引（未实现）
   -> rag.retrieval 混合召回（未实现）
@@ -19,7 +20,7 @@
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 又建立了 `RagEmbeddingClient` 统一模型接口：后续切块、索引和查询代码只依赖这个接口，本地或线上模型的 HTTP 差异留在各自适配器中。当前只有本地 Ollama 适配器真正可用，不能据此认为索引或检索已经实现。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立了 `RagEmbeddingClient` 统一模型接口，Task 5 又提供 `RagTokenCounter` 作为逐条文本计数边界。本地或线上模型的 HTTP 差异留在模型适配器中，tokenizer 的具体文件格式留在计数器实现中。当前只有本地 Ollama Embedding 和本地 `bge-m3` tokenizer 可用，不能据此认为最终切块、索引或检索已经实现。
 
 ## 2. 当前范围
 
@@ -60,7 +61,17 @@ Task 4 提供可替换的 Embedding 模型调用边界：
 - `truncate=false` 是强制约束。文本超过模型上下文时请求必须明确失败，不能静默砍掉后半段；真正的尺寸控制仍由后续切块 Task 负责。
 - `OPENAI_COMPATIBLE` 仅保留类型和配置扩展点，Task 4 没有实现线上请求适配器；现在选择它会以配置错误明确阻止启动。
 
-当前仍不负责：token 尺寸控制、最大块长度、overlap、超长块拆分、进一步清洗、模糊或语义去重、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4 使用 Spring 条件配置装配模型客户端，但没有创建业务 `Service/Impl` 或 HTTP 接口。
+Task 5 提供与当前模型一致的本地 token 计数边界：
+
+- `RagTokenCounter` 是调用方接口；`BgeM3TokenCounter` 是当前唯一实现。调用方传入一条文本和 `DOCUMENT/QUERY` 用途，得到模型名、实际 token 数和 8192 上下文上限。
+- 计数使用 `BAAI/bge-m3` 官方 `tokenizer.json`，包含模型实际加入的 `<s>`、`</s>` 两个特殊 token；中文、英文、中英混合、Markdown 表格和代码围栏均与 Ollama 实际计数校准一致。
+- 日常计数只执行 tokenizer，不调用 `/api/embed`，因此不会为了知道长度而计算 1024 维向量，也不会受到 Ollama 批量响应只有合计 token 数的限制。
+- tokenizer 默认关闭；只有 `rag.tokenization.enabled=true` 时 Spring 才创建 Bean。普通启动不要求本地存在 17 MiB tokenizer 文件。
+- 文件放在 Git 忽略的 `.rag-models/bge-m3/tokenizer.json`，加载前必须是非符号链接普通文件、大小不超过 64 MiB，且 SHA-256 等于固定官方摘要。
+- DJL 加载参数显式设置 `truncation=false` 和 `modelMaxLength=8192`。这不是让超长输入合法，而是确保计数器能先得到真实完整长度，再由调用方根据 `exceedsContext()` 决定拆分；不会在 512 或 8192 处静默截断。
+- Task 5 只造“尺子”，不决定检索块应为多少 token、如何 overlap、标题是否重复注入或超长表格怎样拆分。这些属于后续最终切块 Task。
+
+当前仍不负责：最终 token 尺寸控制、最大块长度、overlap、超长块拆分、进一步清洗、模糊或语义去重、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件，但没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -177,6 +188,20 @@ Task 4 的接口位于 `rag/client`，输入类型和提供方类型位于 `rag/
 
 `RagEmbeddingResult` 会再次核对向量数量、连续的 `inputIndex` 和模型维数。Ollama 返回的 `prompt_eval_count` 在批量请求中是整批文本的合计值，不是每条文本各自的 token 数，也不是可供切块复用的独立 tokenizer。
 
+### 4.8 Task 5 的 token 对象
+
+Task 5 的接口与实现位于 `rag/component`，结果位于 `rag/domain/internal`：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagTokenCounter` | 向后续切块调用方统一暴露 `count(text, inputType)`，并通过 `close()` 释放本地原生 tokenizer |
+| `BgeM3TokenCounter` | 校验并加载本地官方文件，序列化访问 DJL 原生 tokenizer，返回包含特殊 token 的精确计数 |
+| `RagTokenCount` | 保存模型名、输入用途、实际 token 数和模型上下文上限；`exceedsContext()` 直接判断是否超限 |
+| `RagTokenizationProperties` | 保存开关、模型、文件路径、预期 SHA-256 和最大上下文；默认关闭且不写入 `application.yml` |
+| `RagTokenizationConfiguration` | 仅在 `rag.tokenization.enabled=true` 时创建计数器，并在 Spring 关闭时释放资源 |
+
+`RagTokenCount` 要求模型名非空、用途存在、计数和上下文均为正数。`inputType` 当前不会改变 `bge-m3` 的 tokenizer 算法，但必须继续传递；未来若线上模型对查询和文档添加不同前缀，调用边界无需重做。
+
 ## 5. 代码入口与执行顺序
 
 入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
@@ -269,6 +294,36 @@ rag:
 
 以后接线上模型时，应新增另一个 `RagEmbeddingClient` 适配器，并在 `RagEmbeddingConfiguration` 增加对应选择分支。切块、索引和查询调用方不应包含 Ollama URL 或线上鉴权逻辑。`apiKey` 属性已经预留且不会出现在 Lombok `toString` 中，但当前 Ollama 适配器不读取它，不能把“存在字段”理解为线上 provider 已经可用。
 
+Task 5 的直接调用方式是：
+
+```java
+RagTokenCount result = ragTokenCounter.count(
+        "如何重置忘记的用户密码？",
+        RagEmbeddingInputType.DOCUMENT
+);
+```
+
+如需 Spring 装配，可在独立环境配置中提供以下属性；Task 5 没有修改项目现有 `application.yml`：
+
+```yaml
+rag:
+  tokenization:
+    enabled: true
+    model: bge-m3
+    tokenizer-path: .rag-models/bge-m3/tokenizer.json
+    expected-sha256: 21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08
+    max-context-tokens: 8192
+```
+
+一次计数按以下顺序执行：
+
+1. 首次构造时校验模型只能是 `bge-m3`、上下文为正数、路径是非符号链接普通文件且大小在 1 到 64 MiB 之间。
+2. 流式计算文件 SHA-256；摘要不符立即以 `RAG_TOKENIZATION_CONFIGURATION_INVALID` 失败，不让错误 tokenizer 改变后续切块边界。
+3. 在仅覆盖加载动作的锁内临时设置 DJL `OPT_OUT_TRACKING=true`，阻止第三方库探测 AWS 遥测；加载后恢复原系统属性。运行时不从 Hugging Face 下载任何文件。
+4. DJL 从本地 JSON 创建 tokenizer，并显式关闭 truncation；后续调用在 Java 对象锁内串行访问原生资源，避免并发和关闭互相踩踏。
+5. `count` 拒绝空白文本和空用途，编码时加入模型特殊 token，返回完整计数。计数超过 8192 也如实返回，并由 `exceedsContext()` 标记，而不是截断或执行 Embedding。
+6. `close()` 幂等释放原生资源；关闭后的调用以 `RAG_TOKENIZATION_FAILED` 明确失败。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
@@ -279,9 +334,16 @@ Embedding 的失败分为三层，便于后续准确定位：
 - `RAG_EMBEDDING_REQUEST_FAILED`：Ollama 未启动、连接/请求超时、中断、非 2xx，或请求发送/序列化失败；这说明没有拿到可用模型结果。
 - `RAG_EMBEDDING_RESPONSE_INVALID`：服务返回了 2xx，但 JSON、向量数量、维数、数值或 token 统计不符合契约；这通常表示模型配置不匹配或 provider 协议变化。
 
+Token 计数有两层失败：
+
+- `RAG_TOKENIZATION_CONFIGURATION_INVALID`：模型、上下文、路径、文件大小、SHA-256 或 tokenizer 内容不合法；通常在显式启用 Bean 或直接构造计数器时发现。
+- `RAG_TOKENIZATION_FAILED`：已加载资源在编码或关闭时失败，或者关闭后仍被调用；空白文本和空用途属于调用参数错误，不包装成业务配置错误。
+
 当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描、全量内存规范化和 AST 结构解析，没有文件时间戳缓存、数据库增量状态或流式分批处理。结构结果会同时引用规范文档并保存章节/块原文，峰值内存随正文和 AST 节点数量增长。用户当前每个知识库约 300 到 1,000 篇文档，真实 378 篇规范文档已验证；若未来规模明显增长，再根据生产内存基线设计分批或增量处理。
 
 本机 `bge-m3` 是约 566.70M 参数的 BERT Embedding 模型，Ollama 中为 F16、约 1.2 GiB，模型上下文为 8192 token，输出固定为 1024 维。Task 4 每次最多接收配置的 8 条文本，但它不负责把长文切到 8192 token 以内，也不自动拆成多批。未来更换模型或 provider 时，只要模型名称、向量算法或维数变化，就必须重建全部向量索引；不同模型生成的向量不能混在同一索引中比较。
+
+Task 5 的官方 `tokenizer.json` 为 17,098,108 字节，固定 SHA-256 为 `21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08`。它不会提交到 Git，也不会被应用自动下载；新环境需要由部署步骤单独获取并核验。计数器用 `synchronized` 保护原生句柄，正确性优先于并行吞吐；当前每库 300–1000 篇短文档可先顺序计数，最终链路明确后再用真实语料建立性能基线。
 
 ## 7. 自动化与人工验证
 
@@ -324,6 +386,25 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 ```
 
 前置条件是先启动 `E:\Ollma\ollama.exe serve`，并能在 `ollama list` 中看到 `bge-m3:latest`。预期两个 smoke 都通过并打印维数、耗时、token 合计和两组相似度；若失败，先确认 `http://127.0.0.1:11434` 可访问、模型名称一致，再根据三类 Embedding 错误码判断配置、请求还是响应问题。测试不写知识库、数据库或向量索引，无需清理数据。
+
+Task 5 的自动化验证分四层：
+
+- `RagTokenCountTests` 验证上下文判断和非法数据拒绝。
+- `BgeM3TokenCounterTests` 验证用途与统计、空白/关闭、100 次并发调用被安全序列化、资源缺失、摘要不符、模型错误和原生失败包装。
+- `RagTokenizationConfigurationTests` 验证默认关闭、属性绑定和启用但文件缺失时明确启动失败。
+- `BgeM3TokenCounterRealModelSmokeTests` 默认跳过；显式启用后用官方文件校验五类短文本确定计数、逐条对照 Ollama，并验证超过 DJL 默认 512 的长文本没有被静默截断、超过 8192 的文本能返回完整计数并标记超限。
+
+Task 5 人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Drag.tokenization.smoke.enabled=true' `
+  '-Drag.tokenization.tokenizer-path=.rag-models/bge-m3/tokenizer.json' `
+  '-Dtest=BgeM3TokenCounterRealModelSmokeTests' test
+```
+
+前置条件是本地文件摘要匹配，并启动 Ollama 且存在 `bge-m3:latest`。预期 3/3 通过、没有 `modelMaxLength: 512` 警告。失败时先运行 `Get-FileHash -Algorithm SHA256 .rag-models\bge-m3\tokenizer.json`，再检查 `http://127.0.0.1:11434/api/tags`；测试不修改知识库、数据库或索引，无需清理。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -376,4 +457,18 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 - 自动化证据：Task 4 默认定向测试 14 个，12 通过、0 失败、0 错误、2 个真实模型 smoke 跳过；显式调用本机 `bge-m3` 时 2/2 smoke 通过；完整 `mvn test` 共 235 个测试，229 通过、0 失败、0 错误、6 个条件 smoke 跳过。
 - 兼容性：没有修改 `application.yml`、数据库、Controller、Task 1/2/3 契约或已有业务模块。Embedding 默认关闭，未运行 Ollama 时应用仍可正常启动。
 - 人工验证：启动 Ollama 并执行本节 smoke 命令，检查 `model=bge-m3`、`dimensions=1024`、相关相似度高于不相关相似度，且超长文本用例通过预期失败断言。耗时只代表当前 Ryzen 7 6800H、约 14 GiB 内存、无 NVIDIA GPU 的一次预热后结果，不是生产 SLA。
-- 后续边界：Task 4 尚待用户验收。未验收前不进入 Task 5；后续设计最终 chunk 时可消费 Task 3 结构，并通过当前模型实际限制控制尺寸。任何模型切换都需要建立新索引版本并全量重建向量。
+- 后续边界：Task 4 已由用户验收并提交。Task 5 在其上增加精确计数，但没有生成最终 chunk。任何模型切换都需要重新校准 tokenizer，并在已有索引后建立新索引版本和全量重建向量。
+
+## 12. Task 5 实现记录：官方 tokenizer 本地精确计数
+
+- 背景：Ollama 的 `/api/embed` 虽然返回 token 合计，但每次都会完整计算向量，而且批量响应不能告诉每条文本各占多少 token。用它遍历数千个候选 chunk 会慢，也无法稳定控制单条边界。
+- 目标与验收：使用与当前 `bge-m3` 一致的官方 tokenizer 在本地逐条精确计数；包含特殊 token；不做向量推理；长文本不静默截断；资源和运行错误明确；默认不影响应用启动。
+- 方案取舍：采用成熟的 DJL Hugging Face tokenizers 0.34.0，而不是手写 SentencePiece/BPE，也没有让 Java 进程调用 Python。线上模型 tokenizer 暂不抽象成假通用配置；稳定接口只表达计数，当前实现明确绑定并校验 `bge-m3`。
+- 关键实现：`RagTokenCounter` 定义接口；`BgeM3TokenCounter` 管理本地文件、摘要、DJL 原生资源、串行编码和关闭；`RagTokenCount` 只承载结果；`RagTokenizationProperties/Configuration` 提供默认关闭的条件装配；公共错误码新增配置与运行两类。
+- 数据流：后续最终切块器把候选 Markdown 文本逐条传给 `count`；计数器加入 `<s>`/`</s>` 后返回完整 token 数和 8192 上限；调用方据此决定继续组合还是拆分。Task 5 没有读取 Task 3 列表，也没有替调用方选择 chunk 策略。
+- 安全与完整性：官方文件保存在 `.rag-models/` 并被 Git 忽略；加载前检查非符号链接、64 MiB 大小上限和固定 SHA-256；显式关闭 DJL 截断与遥测探测；运行时不联网、不下载模型、不记录正文。
+- 缺陷发现与修正：首次短文本校准虽然一致，但 DJL 日志暴露默认 `modelMaxLength=512`。新增长文本 smoke 后确认这个默认值会破坏精确计数，随后加载参数改为 `truncation=false`、`modelMaxLength=8192`；约 700 词样本最终计数大于 512 且与 Ollama 一致，超过 8192 的样本也不会被截断，而是由结果明确标记超限。
+- 自动化证据：默认定向测试 14 个，11 通过、0 失败、0 错误、3 个真实 smoke 跳过；显式官方 tokenizer + 本机 Ollama 校准 3/3 通过；完整 `mvn test` 共 249 个测试，240 通过、0 失败、0 错误、9 个条件 smoke 跳过。
+- 兼容性：没有修改 `application.yml`、数据库、Controller、Task 1–4 契约或 exported。新增依赖只在启用或直接构造计数器时加载原生 tokenizer；普通应用仍可在没有模型文件、没有 Ollama 的环境启动。
+- 人工验证：运行本节命令，检查 3/3 和 `BUILD SUCCESS`；文件摘要不匹配时计数器应拒绝启动，不能通过修改预期摘要绕过。测试结束只释放进程内资源，不产生需要清理的数据。
+- 后续边界：Task 5 待用户验收。验收前不开始最终切块；最大 chunk token、overlap、标题上下文注入和超长表格/代码拆分仍需作为下一小 Task 单独规划并审批。

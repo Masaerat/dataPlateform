@@ -6,3 +6,4 @@ target/
 .env
 .worktrees/
 worktrees/
+.rag-models/
