@@ -38,6 +38,7 @@ class OllamaEmbeddingClientTests {
             properties.setExpectedDimensions(4);
             OllamaEmbeddingClient client = new OllamaEmbeddingClient(properties, objectMapper);
 
+            assertThat(client.maxBatchSize()).isEqualTo(4);
             RagEmbeddingResult result = client.embed(
                     List.of("中文文档", "English document", "中英 mixed"),
                     RagEmbeddingInputType.DOCUMENT

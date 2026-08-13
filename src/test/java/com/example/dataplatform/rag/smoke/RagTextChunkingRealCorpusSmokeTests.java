@@ -76,18 +76,9 @@ class RagTextChunkingRealCorpusSmokeTests {
                     .flatMap(chunk -> chunk.blockFragments().stream())
                     .map(fragment -> fragment.blockId())
                     .collect(Collectors.toSet());
-            Set<String> failedStructuredBlockIds = result.splitFailures().stream()
-                    .map(failure -> failure.blockId())
-                    .collect(Collectors.toSet());
-            assertThat(splitStructuredBlockIds).hasSize(57);
-            assertThat(result.oversizedBlocks()).hasSize(1);
-            assertThat(result.splitFailures()).hasSize(1);
-            assertThat(result.oversizedBlocks()).extracting(block -> block.blockId())
-                    .containsExactlyInAnyOrderElementsOf(failedStructuredBlockIds);
-            assertThat(result.splitFailures()).allSatisfy(failure -> assertThat(failure.reason())
-                    .isEqualTo(com.example.dataplatform.rag.domain.enums.RagBlockSplitFailureReason
-                            .ATOMIC_PART_EXCEEDS_LIMIT));
-            assertThat(splitStructuredBlockIds).doesNotContainAnyElementsOf(failedStructuredBlockIds);
+            assertThat(splitStructuredBlockIds).hasSize(58);
+            assertThat(result.oversizedBlocks()).isEmpty();
+            assertThat(result.splitFailures()).isEmpty();
             assertFragmentCoverage(segmentationResult, result);
             assertAllContentAccountedFor(segmentationResult, result);
         }

@@ -20,9 +20,11 @@ import java.util.Objects;
 public final class RagMarkdownTableSplitter {
     private static final RagBlockSplitStrategy STRATEGY = RagBlockSplitStrategy.TABLE_ROWS_WITH_HEADER;
     private final RagTokenCounter tokenCounter;
+    private final RagMarkdownTableCellSplitter cellSplitter;
 
     public RagMarkdownTableSplitter(RagTokenCounter tokenCounter) {
         this.tokenCounter = Objects.requireNonNull(tokenCounter, "tokenCounter must not be null");
+        this.cellSplitter = new RagMarkdownTableCellSplitter(tokenCounter);
     }
 
     public RagBlockSplitResult split(String documentId,
@@ -53,16 +55,12 @@ public final class RagMarkdownTableSplitter {
                 continue;
             }
             if (index == 2 || index == startLine) {
-                return failure(documentId, sectionId, titleContext, block, maxTokens,
-                        RagBlockSplitFailureReason.ATOMIC_PART_EXCEEDS_LIMIT,
-                        "A single table row with the repeated header exceeds the chunk limit");
+                return cellSplitter.split(documentId, sectionId, titleContext, block, maxTokens);
             }
             ranges.add(new Range(candidateStart, index));
             startLine = index;
             if (count(titleContext + header + lines.get(index).text()) > maxTokens) {
-                return failure(documentId, sectionId, titleContext, block, maxTokens,
-                        RagBlockSplitFailureReason.ATOMIC_PART_EXCEEDS_LIMIT,
-                        "A single table row with the repeated header exceeds the chunk limit");
+                return cellSplitter.split(documentId, sectionId, titleContext, block, maxTokens);
             }
         }
         ranges.add(new Range(ranges.isEmpty() ? 0 : startLine, lines.size()));

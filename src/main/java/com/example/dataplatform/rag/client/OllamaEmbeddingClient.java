@@ -63,6 +63,11 @@ public final class OllamaEmbeddingClient implements RagEmbeddingClient {
     }
 
     @Override
+    public int maxBatchSize() {
+        return batchSize;
+    }
+
+    @Override
     public RagEmbeddingResult embed(List<String> inputs, RagEmbeddingInputType inputType) {
         List<String> validatedInputs = validateInputs(inputs);
         Objects.requireNonNull(inputType, "inputType must not be null");

@@ -9,5 +9,7 @@ import java.util.List;
 public interface RagEmbeddingClient {
     RagEmbeddingModel model();
 
+    int maxBatchSize();
+
     RagEmbeddingResult embed(List<String> inputs, RagEmbeddingInputType inputType);
 }

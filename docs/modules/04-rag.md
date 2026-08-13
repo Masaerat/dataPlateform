@@ -14,6 +14,7 @@
   -> rag.component 官方 tokenizer 精确计数（Task 5 已实现）
   -> rag.component 基础结构化切块（Task 6 已实现）
   -> rag.component 超长结构类型化拆分（Task 7 已验收）
+  -> rag.component Embedding 顺序批处理（Task 8 已验收）
   -> rag.index BM25 与向量索引（未实现）
   -> rag.retrieval 混合召回（未实现）
   -> rag.rerank 精排（未实现）
@@ -21,7 +22,7 @@
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立了 `RagEmbeddingClient` 统一模型接口，Task 5 又提供 `RagTokenCounter` 作为逐条文本计数边界。本地或线上模型的 HTTP 差异留在模型适配器中，tokenizer 的具体文件格式留在计数器实现中。当前只有本地 Ollama Embedding 和本地 `bge-m3` tokenizer 可用，不能据此认为最终切块、索引或检索已经实现。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 再由 `RagChunkEmbeddingProcessor` 负责把合法 chunk 按客户端容量顺序送入模型。本地或线上模型的 HTTP 差异留在模型适配器中，批量编排不依赖 Ollama。当前只有本地 Ollama Embedding 和 `bge-m3` tokenizer 可用，向量只返回在内存结果中，不能据此认为索引或检索已经实现。
 
 ## 2. 当前范围
 
@@ -72,7 +73,7 @@ Task 5 提供与当前模型一致的本地 token 计数边界：
 - DJL 加载参数显式设置 `truncation=false` 和 `modelMaxLength=8192`。这不是让超长输入合法，而是确保计数器能先得到真实完整长度，再由调用方根据 `exceedsContext()` 决定拆分；不会在 512 或 8192 处静默截断。
 - Task 5 只造“尺子”，不决定检索块应为多少 token、如何 overlap、标题是否重复注入或超长表格怎样拆分。这些属于后续最终切块 Task。
 
-Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。当前仍不负责进一步清洗、普通段落/HTML/引用的内部拆分、单元格内部拆分、模糊或语义去重、Embedding 批处理、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件；Task 6/7 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
+Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。Task 8 只批量生成合法 chunk 的向量并保留上游诊断；其补充加固只为“单个表格数据行仍超限”增加安全单元格拆分。当前仍不负责进一步清洗、普通段落/HTML/引用的内部拆分、模糊或语义去重、重试、并发、Lucene、向量落库、索引、检索、精排、回答、评测、数据库状态、增量处理、Controller、权限、OCR、图片理解和多模态。Task 4/5 使用 Spring 条件配置装配底层组件；Task 6/7/8 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -180,7 +181,7 @@ Task 4 的接口位于 `rag/client`，输入类型和提供方类型位于 `rag/
 
 | 对象 | 职责 |
 | --- | --- |
-| `RagEmbeddingClient` | 屏蔽模型部署方式，向切块、索引和查询调用方统一暴露 `model()` 与 `embed(inputs, inputType)` |
+| `RagEmbeddingClient` | 屏蔽模型部署方式，暴露 `model()`、单次最大容量 `maxBatchSize()` 与 `embed(inputs, inputType)`；线上 adapter 可声明不同容量 |
 | `RagEmbeddingModel` | 固化本次客户端使用的 provider、模型名称和向量维数 |
 | `RagEmbeddingVector` | 保存输入序号和向量值；构造及读取时复制 `float[]`，避免调用方篡改结果 |
 | `RagEmbeddingResult` | 保存模型、输入用途、按输入顺序排列的向量、输入数、模型统计的 token 总数和本次耗时 |
@@ -221,6 +222,7 @@ Task 7 新增 `component/splitter` 方法目录与纯数据对象：
 | --- | --- |
 | `RagStructuredBlockSplitter` | 根据 `TABLE/FENCED_CODE/LIST` 分派到具体拆分方法；其他类型返回不支持诊断 |
 | `RagMarkdownTableSplitter` | 保留完整表头和分隔行，按完整数据行分组；后续片段只在模型文本中重复表头 |
+| `RagMarkdownTableCellSplitter` | 仅在完整数据行仍超限时选择可隔离的最长单元格，并在标点或空白安全边界内贪心拆分 |
 | `RagFencedCodeSplitter` | 保留开闭围栏和语言标识，优先按空行组，过大时退化为完整代码行 |
 | `RagMarkdownListSplitter` | 按顶层列表项分组，缩进的嵌套项和续行跟随父项 |
 | `RagBlockFragment` | 只保存原 block ID、片段序号、真实字符区间、拆分策略和模型前后缀，不包含业务方法 |
@@ -228,6 +230,19 @@ Task 7 新增 `component/splitter` 方法目录与纯数据对象：
 | `RagBlockSplitResult` | 以不可变结果表达“多个合法片段”或“一个明确失败”，两者不能同时出现 |
 
 `embeddingText` 是未来送给 `RagEmbeddingClient` 的字符串，格式为 `Heading path: <标题路径>\n\n<原始 Markdown>`；无标题章节使用文档名。`rawMarkdown` 保留实际结构块原文，便于展示和问题定位。两者分开后，检索可以获得标题语境，同时引用仍能回到真实原文。
+
+### 4.10 Task 8 的批量向量对象
+
+Task 8 的编排方法位于 `rag/component`，纯结果对象位于 `rag/domain/internal`：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagChunkEmbeddingProcessor` | 消费一个 `RagChunkingResult`，只抽取每个 chunk 的 `embeddingText`，按客户端上限顺序调用 `DOCUMENT` Embedding |
+| `RagChunkEmbedding` | 保存稳定 `chunkId`、原输入序号和向量数组；构造与读取都复制数组并拒绝非有限数值 |
+| `RagEmbeddingBatchFailure` | 保存失败批次序号、失败批次在全局输入中的起点、该批 chunk ID、公共错误码和安全消息 |
+| `RagChunkEmbeddingResult` | 保存模型、成功向量前缀、上游 oversized/split failure、失败批次、批次数、token 合计、耗时和完成状态 |
+
+完成结果必须覆盖所有输入，且不能带失败批次。未完成结果必须恰好尝试过一个失败批次；失败批次编号等于成功批次数，失败起点等于已完成向量数。因此调用方拿到部分结果时可以确定它只包含连续完成前缀，不会混入失败批次中的半批向量。所有集合不可修改，向量维数必须等于模型维数。
 
 ## 5. 代码入口与执行顺序
 
@@ -370,8 +385,25 @@ RagChunkingResult result = new RagTextChunker(
 6. 单个非空结构块连同标题超过 768 时不生成超限 chunk，而是进入 `RagOversizedBlock`。普通非空 block 必须进入 chunk 或这个诊断，两者之外没有静默丢失路径。
 7. chunk ID 根据文档、章节、顺序与 block ID 计算 SHA-256；相同输入和配置会得到稳定顺序与稳定 ID。
 8. Task 7 在第 6 步检测到超长块时按类型分派：表格重复表头并按完整行装箱；代码先按空行组装箱，失败后按完整行；列表按顶层项装箱。每个候选仍重新精确计数且不能超过 768。
-9. 拆出的每个片段单独形成 chunk，并把原 block ID、片段顺序、策略和真实 offset 写入 `blockFragments`。重复表头或围栏只保存在 `embeddingPrefix/embeddingSuffix`，不会污染 `rawMarkdown` 或引用区间。整个原超长块继续阻断前后 overlap。
-10. 若重复结构上下文本身或一个完整数据行、代码行、顶层列表项仍超限，原块继续进入 `RagOversizedBlock`，同时在 `splitFailures` 中记录 `STRUCTURAL_CONTEXT_EXCEEDS_LIMIT` 或 `ATOMIC_PART_EXCEEDS_LIMIT`；不会截断单元格、代码行或列表项。
+9. 若一个完整表格数据行仍超限，Task 8 补充才进入单元格 fallback：先解析真实列边界，选择“同行其余列加表头可以放入限制”的最长单元格，再按句号、分号、问号、感叹号或空白边界贪心取最长片段。扫描状态保证边界不落入 HTML 标签或未闭合 HTML、反引号代码、Markdown 链接标签/目标、转义字符；链接目标和转义的 `|` 也不被误认成列边界。
+10. 拆出的每个片段单独形成 chunk，并把原 block ID、片段顺序、策略和真实 offset 写入 `blockFragments`。重复表头、同行短列或代码围栏只保存在 `embeddingPrefix/embeddingSuffix`，不会污染 `rawMarkdown` 或引用区间；多个片段的 `rawMarkdown` 连续拼接仍严格等于原块。
+11. 若重复结构上下文本身、代码行、顶层列表项或表格单元格在没有安全边界时仍超限，原块继续进入 `RagOversizedBlock`，同时在 `splitFailures` 中记录 `STRUCTURAL_CONTEXT_EXCEEDS_LIMIT` 或 `ATOMIC_PART_EXCEEDS_LIMIT`；不会固定字符硬切或破坏 Markdown/HTML 标记。
+
+Task 8 的直接调用方式是：
+
+```java
+RagChunkEmbeddingResult result = new RagChunkEmbeddingProcessor(ragEmbeddingClient)
+        .embed(chunkingResult);
+```
+
+一次批量编排按以下顺序执行：
+
+1. 读取客户端当前 `model()` 和 `maxBatchSize()`；模型为空或容量非正数时在调用 provider 前拒绝执行。
+2. 检查全部 chunk ID 唯一，防止后续索引无法确定一个向量属于哪一个 chunk。
+3. 按 `RagChunkingResult.chunks()` 的稳定顺序分批，每批只发送 `RagTextChunk.embeddingText`，用途固定为 `DOCUMENT`；原文、来源和 offset 不进入模型请求。
+4. 每个 provider 结果先验证模型、用途、输入数、向量数、连续序号和维数。整批完全合法后，才把它转换为带全局输入序号的 `RagChunkEmbedding` 并累加 token。
+5. 第一个批次抛出运行异常或返回无效结果后立即停止，不调用后续批次。成功前缀和 token 合计不包含失败批次；公共 `BusinessException` 原样保留错误码，其他运行异常记为 `INTERNAL_ERROR`。
+6. 无论成功还是失败，Task 7 留下的 `oversizedBlocks` 和 `splitFailures` 都原样进入汇总结果。它们不是 Embedding 请求输入，也不能因为合法 chunk 已生成向量就被当成“全语料完成”。
 
 ## 6. 失败边界与容量
 
@@ -392,9 +424,13 @@ Token 计数有两层失败：
 
 本机 `bge-m3` 是约 566.70M 参数的 BERT Embedding 模型，Ollama 中为 F16、约 1.2 GiB，模型上下文为 8192 token，输出固定为 1024 维。Task 4 每次最多接收配置的 8 条文本，但它不负责把长文切到 8192 token 以内，也不自动拆成多批。未来更换模型或 provider 时，只要模型名称、向量算法或维数变化，就必须重建全部向量索引；不同模型生成的向量不能混在同一索引中比较。
 
+Task 8 根据客户端声明的批量上限自动拆批，当前默认 batchSize=8。补充加固后的真实 3,667 个 chunk 会形成 `ceil(3667 / 8) = 459` 批，其中前 458 批各 8 条、最后一批 3 条。当前默认顺序执行，没有并发、重试、取消、恢复或持久化进度；失败会返回完成前缀，但调用方不得把 `completed=false` 的结果发布为完整索引。这个设计优先保证小规模本地模型的可调试性，未来线上 provider 仍可通过自己的 `maxBatchSize()` 使用同一编排器。
+
+本机约 14 GiB 可见内存下，同时运行约 3.1 GiB 的 IDEA、Ollama 模型 runner 和 Maven 测试 JVM 曾触发 Windows “分页文件太小”及 JVM 原生内存分配失败。关闭 IDEA 后真实模型 smoke 和完整回归通过。这个现象属于本机资源限制，不是编排逻辑失败；人工测试时应关闭高占用程序或增大 Windows 分页文件，并给 Maven 使用受限堆。
+
 Task 5 的官方 `tokenizer.json` 为 17,098,108 字节，固定 SHA-256 为 `21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08`。它不会提交到 Git，也不会被应用自动下载；新环境需要由部署步骤单独获取并核验。计数器用 `synchronized` 保护原生句柄，正确性优先于并行吞吐；当前每库 300–1000 篇短文档可先顺序计数，最终链路明确后再用真实语料建立性能基线。
 
-Task 6/7 会为候选组合反复调用 tokenizer，以正确性和可调试性优先。真实 378 篇规范文档最终生成 3,663 个 chunk，P50=136、P95=582、最大 768 token。Task 6 发现的 58 个超长结构中，Task 7 已把 57 个转换为 133 个片段：75 个表格片段、52 个代码片段和 6 个列表片段。唯一剩余项是一张表格，其单个完整数据行连同表头约 1,500 tokens；当前不做单元格级拆分，因此以 `ATOMIC_PART_EXCEEDS_LIMIT` 保留诊断，后续批处理不能静默忽略。
+Task 6/7 会为候选组合反复调用 tokenizer，以正确性和可调试性优先。Task 7 验收时，真实 378 篇规范文档生成 3,663 个 chunk，并留下 1 个约 1,500-token 的超长表格数据行。Task 8 补充把该行安全拆为 4 个 `TABLE_CELL_SAFE_BOUNDARIES` 片段；当前共 3,667 个 chunk，P50=136、P95=582、最大 768 token，137 个结构片段的策略为表格行 75、表格单元格 4、代码 52、列表 6，真实语料的 oversized 与 split failure 均为 0。新语料若缺少安全边界或标记不完整，仍会明确失败，不会硬切。
 
 ## 7. 自动化与人工验证
 
@@ -470,7 +506,27 @@ $env:JAVA_HOME='E:\JDK\JDK21'
   '-Dtest=RagTextChunkingRealCorpusSmokeTests' test
 ```
 
-Task 7 后第一条预期 17/17 通过。第二条不需要启动 Ollama 或联网，只要求真实 exported 和官方 tokenizer 文件；预期生成 3,663 个 chunk、133 个结构片段、最大 768 token，并保留 1 个 `ATOMIC_PART_EXCEEDS_LIMIT`。测试同时验证每个片段的原文等于文档对应字符区间，以及所有非空块进入 chunk 或诊断。失败时收集控制台统计和 surefire 报告；测试只读快照，不写数据库或索引，无需清理。
+Task 8 补充后第一条预期 22/22 通过。第二条不需要启动 Ollama 或联网，只要求真实 exported 和官方 tokenizer 文件；预期生成 3,667 个 chunk、137 个结构片段、最大 768 token，`TABLE_CELL_SAFE_BOUNDARIES=4`，并且 oversized/split failure 都为 0。测试同时验证每个片段的原文等于文档对应字符区间，以及所有非空块进入 chunk 或诊断。失败时收集控制台统计和 surefire 报告；测试只读快照，不写数据库或索引，无需清理。
+
+Task 8 的规则、容量和真实模型人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+$env:MAVEN_OPTS='-Xms64m -Xmx512m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:CICompilerCount=2'
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-DargLine=-Xms64m -Xmx512m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:CICompilerCount=2' `
+  '-Dtest=RagChunkEmbeddingProcessorTests,RagChunkEmbeddingDomainTests' test
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-DargLine=-Xms64m -Xmx512m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:CICompilerCount=2' `
+  '-Dtest=RagChunkEmbeddingRealCorpusSmokeTests' `
+  '-Drag.snapshot.root=C:\Users\Administrator\Desktop\output\exported' `
+  '-Drag.tokenization.tokenizer-path=.rag-models/bge-m3/tokenizer.json' `
+  '-Drag.embedding.smoke.enabled=true' test
+```
+
+第一条预期 9/9 通过，其中容量用例必须显示 3,667 条按 459 批完成。第二条前需启动 Ollama 并安装 `bge-m3:latest`，建议先关闭 IDEA；预期打印 `corpusChunks=3667, sampleChunks=2, batches=2, dimensions=1024, oversized=0, splitFailures=0`。真实 smoke 只选两条不超过 128 token 的真实 chunk、每批 1 条，用于证明 Task 1→8 的真实链路与稳定对应，不用本地 CPU 对 3,667 条做长时间推理。失败时查看断言中的 `RagEmbeddingBatchFailure`，并收集 surefire 报告、可用内存和 Ollama `/api/tags`；测试不写数据库或索引，无需清理业务数据。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -566,3 +622,30 @@ Task 7 后第一条预期 17/17 通过。第二条不需要启动 Ollama 或联�
 - 兼容性与限制：没有修改 exported、`application.yml`、Task 1–5、Embedding HTTP、数据库或其他业务模块。`RagTextChunk` 和 `RagChunkingResult` 增加内部字段，尚未形成公开 API。当前不拆普通段落、HTML、引用、缩进代码或表格单元格。
 - 人工验证：执行本节 Task 6/7 共用的两条命令；检查 17/17、真实统计和 `BUILD SUCCESS`。若失败数增加，先根据 `splitFailures` 的 block ID、类型、策略和原因定位原文，不能通过放宽 768 或删除 smoke 断言掩盖。
 - 后续边界：Task 7 已由用户验收并提交。Task 8 推荐实现 Embedding 批处理；批处理必须显式处理唯一的拆分失败，不能当作成功或静默丢弃，且仍需单独审批。
+
+## 15. Task 8 实现记录：Embedding 顺序批处理
+
+- 背景：Task 7 已产生 3,663 个合法 chunk，但 Task 4 的客户端只能接受单个受限批次。若每个调用方自己循环，很容易把 `rawMarkdown` 误送给模型、打乱 chunk 与向量对应、在中途失败后误把半成品当成完整结果，或丢掉唯一的结构拆分失败。
+- 目标与验收：统一消费 `RagChunkingResult`，只向模型发送 `embeddingText`；使用 adapter 声明的最大批量顺序调用；稳定返回 chunk ID 与向量；首个失败后停止并返回完成前缀；保留全部上游诊断；3,663 条、batchSize=8 时必须准确调用 458 批。
+- 方案取舍：选择无 Spring 注解的具体 `RagChunkEmbeddingProcessor`，没有建立 Service/Impl、Controller 或数据库任务。当前不做并发和重试，因为本地 CPU 模型资源有限，失败后的幂等、退避和索引版本发布尚未设计；先让每个失败批次可准确复现。
+- 接口变化：`RagEmbeddingClient` 新增 `maxBatchSize()`，使编排只依赖通用容量声明；`OllamaEmbeddingClient` 返回已有 `rag.embedding.batch-size`。未来线上 adapter 可给出自己的 provider 限制，不需要修改编排算法。
+- 数据与调用链：processor 先校验模型、容量和 chunk ID，再按原顺序抽取 `embeddingText`，用 `DOCUMENT` 调 `embed`。每批结果完整校验后一次性转成 `RagChunkEmbedding`，向量的 `inputIndex` 从批内序号转换为全局序号。批次成功才增加完成列表、token 合计和成功批次数。
+- 失败语义：`BusinessException` 的具体错误码进入 `RagEmbeddingBatchFailure`，其他运行异常转为 `INTERNAL_ERROR`。失败批次中的任何向量都不会提交，后续批次不会调用；结果强制验证失败起点等于完成前缀长度、失败批次序号等于成功批次数。上游 `oversizedBlocks/splitFailures` 在成功和失败结果中都保留。
+- 自动化证据：`RagChunkEmbeddingProcessorTests` 与 `RagChunkEmbeddingDomainTests` 共 9/9 通过，覆盖 3/3/1 稳定拆批、只发 `embeddingText`、失败即停、无半批提交、错误响应、重复 ID、容量非法、数组防御复制、不可变集合和完成/失败状态约束。3,663 条容量用例准确调用 458 批，最后一批 7 条。
+- 真实语料证据：关闭 IDEA 后，真实 Task 1→8 链路生成 3,663 个 chunk；抽取前两条不超过 128 token 的真实 chunk，batchSize=1 顺序执行 2 批，得到 1024 维向量，合计 42 tokens，编排耗时约 3.2 秒，同时保留 1 个 oversized 和 1 个 `ATOMIC_PART_EXCEEDS_LIMIT`。完整回归 277 个测试，266 通过、0 失败、0 错误、11 个条件 smoke 跳过。
+- 环境问题与处理：测试初期在 IDEA、Ollama 和 Maven 同时运行时，Windows 分页文件提交额度耗尽，JVM 在编译阶段两次无法分配原生内存；第一次较大的真实批次也因资源压力失败。关闭 IDEA、卸载后重新加载模型并限制 Maven JVM 后，真实 smoke 和全量回归通过。编排器在这些失败中均按设计返回第 0 批失败且没有半批结果。
+- 兼容性：没有新增依赖、配置、数据库、HTTP 接口或索引，也没有修改用户现有 `application.yml`。`RagEmbeddingClient` 是内部接口；现有唯一实现和测试 fake 已同步实现容量方法。Task 8 结果仍仅存在内存中。
+- 人工验收：执行本节两条命令，先确认规则 9/9，再确认真实统计中的 3,663/2/2/1024/1/1。若出现分页文件不足，先关闭 IDEA 等高占用程序或调整 Windows 分页文件，不要放宽结果断言；若 `completed=false`，根据失败对象的错误码、批次和 chunk ID 定位。
+- 后续边界：Task 8 已完成验证并由用户验收。Task 9/Lucene 索引、向量持久化、失败恢复和并发批处理均未获执行批准，不能自动开始；下一步按用户已确认的“整批成功后原子发布索引”设计 Task 9 执行申请。
+
+## 16. Task 8 补充实现记录：超长表格单元格安全拆分
+
+- 背景：Task 7 按完整表格行拆分后，真实语料仍有 1 行约 1,500 token，导致 1 个 oversized 和 1 个 `ATOMIC_PART_EXCEEDS_LIMIT`。该行的最长单元格约 1,502 字符，含多组闭合 `span`、分号、句点和空白，存在可利用的自然安全边界。
+- 目标与取舍：保留“完整行优先”；只有单行超限才选择可隔离的最长单元格。没有采用固定字符硬切，因为它可能切进 HTML、反引号代码、Markdown 链接或转义字符，也没有放宽 768 token 上限。
+- 实现链路：`RagMarkdownTableSplitter` 发现完整行超限后调用 `RagMarkdownTableCellSplitter`。后者解析列边界，计算表头、同行短列与候选片段的完整模型 token，按安全边界贪心生成最长片段。每个模型片段重复表头和同行短列，但重复内容只进入 `embeddingPrefix/embeddingSuffix`；`rawMarkdown` 与 offset 只消费连续真实原文。
+- 安全失败：状态扫描不在 HTML、反引号代码、Markdown 链接标签/目标和转义字符内部提供边界；未闭合 HTML、先闭合后打开的畸形 HTML、未闭合代码或链接、没有自然边界的超长原子内容继续返回 `ATOMIC_PART_EXCEEDS_LIMIT`。表格列解析支持有/无首尾 `|`，并忽略代码、HTML 标签、链接目标和转义的管道符。
+- 自动化证据：`RagTextChunkerTests` 19/19、`RagChunkingDomainTests` 3/3，共 22/22 通过；覆盖稳定拆分、有效表格模型文本、闭合 `span`、多数据行连续 offset、无首尾竖线、链接目标与转义管道、无自然边界及畸形标记保守失败。Task 8 批处理 9/9 继续通过，3,667 条按 batchSize=8 精确形成 459 批，最后一批 3 条；完整回归 282 个测试，271 通过、0 失败、0 错误、11 个条件 smoke 跳过。
+- 真实语料证据：378 篇规范文档生成 3,667 个 chunk，P50=136、P95=582、最大 768；137 个片段中新增 4 个 `TABLE_CELL_SAFE_BOUNDARIES`，0 oversized、0 split failure。真实 Ollama 小样本以 2 批返回 2 个 1024 维向量、42 tokens、约 2.0 秒，上游诊断为 0。
+- 兼容性与边界：没有新增依赖、配置、数据库、HTTP 接口或索引，没有修改用户的 `application.yml`。对将来确实无法安全拆分的表格仍返回显式诊断；本补充不处理普通段落、图片/OCR、并发 Embedding 或索引发布。
+- 人工验收：运行本节 Task 6/7 切块命令，检查 22/22 与真实 `3667/137/4/0/0`；再运行 Task 8 两条命令，检查 9/9、459 批以及真实 `3667/2/2/1024/0/0`。测试只读 exported，不写数据库和索引，无需清理。
+- 后续边界：本补充已与 Task 8 一起由用户验收。Task 9/Lucene 未获执行批准，当前只允许规划。

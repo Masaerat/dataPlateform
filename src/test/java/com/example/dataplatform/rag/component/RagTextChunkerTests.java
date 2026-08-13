@@ -162,6 +162,75 @@ class RagTextChunkerTests {
     }
 
     @Test
+    void splitsOversizedTableCellAtSafeBoundariesAndKeepsEmbeddingTableValid() {
+        String longCell = String.join("; ",
+                "<span>" + "a".repeat(28) + "</span>",
+                "<span>" + "b".repeat(28) + "</span>",
+                "<span>" + "c".repeat(28) + "</span>",
+                "<span>" + "d".repeat(28) + "</span>");
+        String markdown = "# Data\n\n| Name | Type | Detail |\n| --- | --- | --- |\n"
+                + "| huge | design | " + longCell + " |\n";
+        var segmented = segmenter.segment(List.of(document("doc", markdown)));
+
+        RagChunkingResult result = chunker(new RagChunkingOptions(90, 145, 20)).chunk(segmented);
+        RagChunkingResult repeated = chunker(new RagChunkingOptions(90, 145, 20)).chunk(segmented);
+
+        assertThat(repeated).isEqualTo(result);
+        assertThat(result.oversizedBlocks()).isEmpty();
+        assertThat(result.splitFailures()).isEmpty();
+        List<RagTextChunk> fragments = chunksWithFragments(result);
+        assertThat(fragments).hasSizeGreaterThan(1).allSatisfy(chunk -> {
+            assertThat(chunk.tokenCount()).isLessThanOrEqualTo(145);
+            assertThat(chunk.blockFragments()).singleElement().satisfies(fragment -> assertThat(
+                    fragment.splitStrategy()).isEqualTo(
+                    RagBlockSplitStrategy.TABLE_CELL_SAFE_BOUNDARIES));
+            assertThat(chunk.embeddingText()).contains("| Name | Type | Detail |")
+                    .contains("| huge | design |");
+            assertThat(count(chunk.embeddingText(), "<span>"))
+                    .isEqualTo(count(chunk.embeddingText(), "</span>"));
+        });
+        assertFragmentCoverage(markdown, fragments);
+    }
+
+    @Test
+    void keepsOffsetsContinuousAcrossNormalAndOversizedTableRows() {
+        String longCell = "first sentence; second sentence; third sentence; ".repeat(6);
+        String markdown = "# Data\n\n| Name | Detail |\n| --- | --- |\n"
+                + "| small | short |\n"
+                + "| huge | " + longCell + " |\n"
+                + "| final | short |\n";
+        var segmented = segmenter.segment(List.of(document("doc", markdown)));
+
+        RagChunkingResult result = chunker(new RagChunkingOptions(90, 145, 20)).chunk(segmented);
+
+        assertThat(result.oversizedBlocks()).isEmpty();
+        assertThat(result.splitFailures()).isEmpty();
+        List<RagTextChunk> fragments = chunksWithFragments(result);
+        assertThat(fragments).hasSizeGreaterThan(2).allSatisfy(chunk ->
+                assertThat(chunk.tokenCount()).isLessThanOrEqualTo(145));
+        assertFragmentCoverage(markdown, fragments);
+    }
+
+    @Test
+    void ignoresEscapedAndLinkDestinationPipesWhenFindingTableCells() {
+        String longCell = "safe sentence; another sentence; final sentence; ".repeat(6);
+        String markdown = "# Data\n\nName | Detail\n--- | ---\n"
+                + "[source](https://example.test/a|b)\\|label | " + longCell + "\n";
+        var segmented = segmenter.segment(List.of(document("doc", markdown)));
+
+        RagChunkingResult result = chunker(new RagChunkingOptions(90, 145, 20)).chunk(segmented);
+
+        assertThat(result.oversizedBlocks()).isEmpty();
+        assertThat(result.splitFailures()).isEmpty();
+        List<RagTextChunk> fragments = chunksWithFragments(result);
+        assertThat(fragments).hasSizeGreaterThan(1).allSatisfy(chunk -> {
+            assertThat(chunk.embeddingText()).contains("[source](https://example.test/a|b)\\|label");
+            assertThat(chunk.tokenCount()).isLessThanOrEqualTo(145);
+        });
+        assertFragmentCoverage(markdown, fragments);
+    }
+
+    @Test
     void splitsOversizedFencedCodeAndKeepsFencesInEmbedding() {
         String markdown = "# Code\n\n```java\n"
                 + "String first = \"" + "a".repeat(35) + "\";\n\n"
@@ -216,7 +285,43 @@ class RagTextChunkerTests {
         assertThat(result.splitFailures()).hasSize(1);
         assertThat(result.splitFailures().getFirst().reason())
                 .isEqualTo(RagBlockSplitFailureReason.ATOMIC_PART_EXCEEDS_LIMIT);
+        assertThat(result.splitFailures().getFirst().attemptedStrategy())
+                .isEqualTo(RagBlockSplitStrategy.TABLE_CELL_SAFE_BOUNDARIES);
         assertThat(result.chunks()).noneSatisfy(chunk -> assertThat(chunk.blockFragments()).isNotEmpty());
+        assertAllContentAccountedFor(segmented, result);
+    }
+
+    @Test
+    void rejectsOversizedTableCellWithUnclosedHtmlInsteadOfBreakingMarkup() {
+        String markdown = "# Data\n\n| Name | Detail |\n| --- | --- |\n| huge | <span>"
+                + "safe boundary ".repeat(18) + " |\n";
+        var segmented = segmenter.segment(List.of(document("doc", markdown)));
+
+        RagChunkingResult result = chunker(new RagChunkingOptions(90, 145, 20)).chunk(segmented);
+
+        assertThat(result.oversizedBlocks()).hasSize(1);
+        assertThat(result.splitFailures()).singleElement().satisfies(failure -> {
+            assertThat(failure.reason()).isEqualTo(RagBlockSplitFailureReason.ATOMIC_PART_EXCEEDS_LIMIT);
+            assertThat(failure.attemptedStrategy())
+                    .isEqualTo(RagBlockSplitStrategy.TABLE_CELL_SAFE_BOUNDARIES);
+        });
+        assertAllContentAccountedFor(segmented, result);
+    }
+
+    @Test
+    void rejectsOversizedTableCellWhoseHtmlClosesBeforeItOpens() {
+        String markdown = "# Data\n\n| Name | Detail |\n| --- | --- |\n| huge | </span><span>"
+                + "safe boundary ".repeat(18) + "</span> |\n";
+        var segmented = segmenter.segment(List.of(document("doc", markdown)));
+
+        RagChunkingResult result = chunker(new RagChunkingOptions(90, 145, 20)).chunk(segmented);
+
+        assertThat(result.oversizedBlocks()).hasSize(1);
+        assertThat(result.splitFailures()).singleElement().satisfies(failure -> {
+            assertThat(failure.reason()).isEqualTo(RagBlockSplitFailureReason.ATOMIC_PART_EXCEEDS_LIMIT);
+            assertThat(failure.attemptedStrategy())
+                    .isEqualTo(RagBlockSplitStrategy.TABLE_CELL_SAFE_BOUNDARIES);
+        });
         assertAllContentAccountedFor(segmented, result);
     }
 
@@ -329,6 +434,10 @@ class RagTextChunkerTests {
         for (int index = 1; index < chunks.size(); index++) {
             assertThat(chunks.get(index).startOffset()).isEqualTo(chunks.get(index - 1).endOffset());
         }
+    }
+
+    private int count(String value, String needle) {
+        return (value.length() - value.replace(needle, "").length()) / needle.length();
     }
 
     private RagTokenCounter counterWithContext(int maxContextTokens) {
