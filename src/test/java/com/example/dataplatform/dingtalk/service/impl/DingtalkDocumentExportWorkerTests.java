@@ -208,7 +208,7 @@ class DingtalkDocumentExportWorkerTests {
     }
 
     @Test
-    void failsUnsupportedTopLevelExtensionWithoutSubmittingExport() {
+    void excludesUnsupportedTopLevelExtensionWithoutSubmittingExport() {
         DingtalkExportDocument document = newDocument();
         document.setDocName("rules.able");
         UnsupportedExtensionClient client = new UnsupportedExtensionClient();
@@ -227,9 +227,11 @@ class DingtalkDocumentExportWorkerTests {
 
         DingtalkExportDocument result = worker.exportDocument("operator-1", document, tempDir);
 
-        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.FAILED);
-        assertThat(result.getErrorCode()).isEqualTo("DINGTALK_EXPORT_FAILED");
-        assertThat(result.getErrorMessage()).contains(".able");
+        assertThat(result.getStatus()).isEqualTo(DingtalkExportDocumentStatus.EXCLUDED);
+        assertThat(result.getErrorCode()).isNull();
+        assertThat(result.getErrorMessage()).isNull();
+        assertThat(result.getLocalPath()).isNull();
+        assertThat(result.getFinishedAt()).isNotNull();
         assertThat(result.getRetryCount()).isZero();
         assertThat(result.getMaxRetryCount()).isEqualTo(2);
         assertThat(client.formats).isEmpty();

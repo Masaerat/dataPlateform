@@ -12,6 +12,7 @@ import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStat
 import com.example.dataplatform.dingtalk.client.DingtalkClient;
 import com.example.dataplatform.dingtalk.client.response.DingtalkExportTaskResult;
 import com.example.dataplatform.dingtalk.domain.internal.MarkdownConversionResult;
+import com.example.dataplatform.dingtalk.policy.DingtalkDocumentScopePolicy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -45,7 +46,6 @@ public class DingtalkDocumentExportWorker {
     private static final Pattern DENTRY_UUID_QUERY = Pattern.compile("(?:^|[?&])(dentryUuid|dentryId|nodeId)=([^&#]+)");
     private static final Pattern DINGTALK_NODE_PATH = Pattern.compile("/i/nodes/([^/?#]+)");
     private static final Pattern EXPORT_FORMAT_HINT = Pattern.compile("can only be exported as ([a-zA-Z0-9]+)");
-    private static final Set<String> UNSUPPORTED_TOP_LEVEL_EXTENSIONS = Set.of(".able", ".amind", ".dlink");
     private static final Set<String> DOWNLOADABLE_ATTACHMENT_EXTENSIONS = Set.of(
             ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx",
             ".txt", ".rtf", ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2",
@@ -61,6 +61,7 @@ public class DingtalkDocumentExportWorker {
     private final int maxRetryCount;
     private final Duration retryInitialDelay;
     private final Duration retryMaxDelay;
+    private final DingtalkDocumentScopePolicy scopePolicy = new DingtalkDocumentScopePolicy();
 
     /**
      * 创建 DingtalkDocumentExportWorker 实例并注入所需依赖。
@@ -130,6 +131,23 @@ public class DingtalkDocumentExportWorker {
                                                   DingtalkExportDocument document,
                                                   Path jobOutputRoot,
                                                   AtomicBoolean cancelled) {
+        var excludedExtension = scopePolicy.excludedExtension(document.getDocName());
+        if (excludedExtension.isPresent()) {
+            LocalDateTime now = LocalDateTime.now();
+            document.setStatus(DingtalkExportDocumentStatus.EXCLUDED);
+            document.setStartedAt(now);
+            document.setFinishedAt(now);
+            document.setMaxRetryCount(maxRetryCount);
+            document.setRetryCount(0);
+            document.setLocalPath(null);
+            document.setErrorCode(null);
+            document.setErrorMessage(null);
+            log.info("Excluded unsupported DingTalk document from export, jobId={}, "
+                            + "dentryUuid={}, docName={}, extension={}",
+                    document.getJobId(), document.getDentryUuid(), document.getDocName(),
+                    excludedExtension.get());
+            return document;
+        }
         document.setStatus(DingtalkExportDocumentStatus.RUNNING);
         document.setStartedAt(LocalDateTime.now());
         document.setMaxRetryCount(maxRetryCount);
@@ -286,11 +304,6 @@ public class DingtalkDocumentExportWorker {
                                                            AtomicBoolean cancelled) throws Exception {
         throwIfCancelled(cancelled);
         String directAttachmentFormat = directAttachmentFormat(docName);
-        String extension = extensionOf(docName);
-        if (visitingDentryUuids.size() == 1 && extension != null && UNSUPPORTED_TOP_LEVEL_EXTENSIONS.contains(extension)) {
-            throw new BusinessException(ErrorCode.DINGTALK_EXPORT_FAILED,
-                    "Unsupported DingTalk file extension: " + extension + ". Current export API only supports adoc/axls and common downloadable formats.");
-        }
         if (visitingDentryUuids.size() == 1 && directAttachmentFormat != null) {
             log.debug("Exporting DingTalk document as direct attachment, dentryUuid={}, docName={}, targetFormat={}",
                     dentryUuid, docName, directAttachmentFormat);

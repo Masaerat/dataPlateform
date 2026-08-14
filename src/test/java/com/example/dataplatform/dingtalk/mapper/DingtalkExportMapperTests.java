@@ -80,12 +80,14 @@ class DingtalkExportMapperTests {
                 newDocument("exp_mapper_counts", "doc-pending-2", DingtalkExportDocumentStatus.PENDING, now),
                 newDocument("exp_mapper_counts", "doc-running", DingtalkExportDocumentStatus.RUNNING, now),
                 newDocument("exp_mapper_counts", "doc-success", DingtalkExportDocumentStatus.SUCCESS, now),
-                newDocument("exp_mapper_counts", "doc-failed", DingtalkExportDocumentStatus.FAILED, now)
-        ))).isEqualTo(5);
+                newDocument("exp_mapper_counts", "doc-failed", DingtalkExportDocumentStatus.FAILED, now),
+                newDocument("exp_mapper_counts", "doc-excluded", DingtalkExportDocumentStatus.EXCLUDED, now)
+        ))).isEqualTo(6);
 
         assertThat(documentMapper.countByJobIdGroupByStatus("exp_mapper_counts"))
                 .extracting(count -> count.getStatus().name() + ":" + count.getCount())
-                .containsExactlyInAnyOrder("PENDING:2", "RUNNING:1", "SUCCESS:1", "FAILED:1");
+                .containsExactlyInAnyOrder(
+                        "PENDING:2", "RUNNING:1", "SUCCESS:1", "FAILED:1", "EXCLUDED:1");
     }
 
     @Test
@@ -171,15 +173,18 @@ class DingtalkExportMapperTests {
         assertThat(documentMapper.batchInsert(List.of(
                 newDocument("exp_mapper_multi_status", "doc-success", DingtalkExportDocumentStatus.SUCCESS, now),
                 newDocument("exp_mapper_multi_status", "doc-skipped", DingtalkExportDocumentStatus.SKIPPED, now),
-                newDocument("exp_mapper_multi_status", "doc-failed", DingtalkExportDocumentStatus.FAILED, now)
-        ))).isEqualTo(3);
+                newDocument("exp_mapper_multi_status", "doc-failed", DingtalkExportDocumentStatus.FAILED, now),
+                newDocument("exp_mapper_multi_status", "doc-excluded", DingtalkExportDocumentStatus.EXCLUDED, now)
+        ))).isEqualTo(4);
 
         assertThat(documentMapper.findByJobIdAndStatuses(
                         "exp_mapper_multi_status",
-                        List.of(DingtalkExportDocumentStatus.SUCCESS, DingtalkExportDocumentStatus.SKIPPED)
+                        List.of(DingtalkExportDocumentStatus.SUCCESS,
+                                DingtalkExportDocumentStatus.SKIPPED,
+                                DingtalkExportDocumentStatus.EXCLUDED)
                 ))
                 .extracting(DingtalkExportDocument::getDentryUuid)
-                .containsExactly("doc-success", "doc-skipped");
+                .containsExactly("doc-success", "doc-skipped", "doc-excluded");
     }
 
     private DingtalkExportJob newJob(String jobId, LocalDateTime now) {

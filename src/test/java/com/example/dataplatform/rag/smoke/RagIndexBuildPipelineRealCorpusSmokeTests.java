@@ -60,6 +60,7 @@ class RagIndexBuildPipelineRealCorpusSmokeTests {
             assertThat(report.canonicalDocuments()).isBetween(300, 10_000);
             assertThat(report.chunks()).isGreaterThanOrEqualTo(report.canonicalDocuments());
             assertThat(report.embeddings()).isEqualTo(report.chunks());
+            assertThat(report.sourceExclusions()).isNotNegative();
             assertThat(report.sourceCoverageFailures()).isZero();
             assertThat(report.snapshotIssues()).isZero();
             assertThat(report.oversizedBlocks()).isZero();
@@ -72,10 +73,11 @@ class RagIndexBuildPipelineRealCorpusSmokeTests {
                     .isEqualTo(report.publication().manifest().versionId());
 
             System.out.printf(
-                    "RAG pipeline real build: version=%s, sources=%d, documents=%d, "
-                            + "chunks=%d, batches=%d, dimensions=%d, totalMs=%d, index=%s%n",
+                    "RAG pipeline real build: version=%s, sources=%d, exclusions=%d, "
+                            + "documents=%d, chunks=%d, batches=%d, dimensions=%d, "
+                            + "totalMs=%d, index=%s%n",
                     report.publication().manifest().versionId(), report.sourceDocuments(),
-                    report.canonicalDocuments(), report.chunks(),
+                    report.sourceExclusions(), report.canonicalDocuments(), report.chunks(),
                     report.successfulEmbeddingBatches(), report.model().dimensions(),
                     report.timings().total().toMillis(),
                     report.publication().indexDirectory());

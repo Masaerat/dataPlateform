@@ -186,9 +186,15 @@ public class DingtalkMarkdownExportServiceImpl implements DingtalkMarkdownExport
             long pendingCount = plan.stream()
                     .filter(documentPlan -> documentPlan.status() == DingtalkExportDocumentStatus.PENDING)
                     .count();
-            long skippedCount = plan.size() - pendingCount;
-            log.info("Created DingTalk export plan, jobId={}, totalDocuments={}, pendingDocuments={}, skippedDocuments={}",
-                    jobId, plan.size(), pendingCount, skippedCount);
+            long cachedCount = plan.stream()
+                    .filter(documentPlan -> documentPlan.status() == DingtalkExportDocumentStatus.SKIPPED)
+                    .count();
+            long excludedCount = plan.stream()
+                    .filter(documentPlan -> documentPlan.status() == DingtalkExportDocumentStatus.EXCLUDED)
+                    .count();
+            log.info("Created DingTalk export plan, jobId={}, totalDocuments={}, "
+                            + "pendingDocuments={}, cachedDocuments={}, excludedDocuments={}",
+                    jobId, plan.size(), pendingCount, cachedCount, excludedCount);
             LocalDateTime now = LocalDateTime.now();
             List<DingtalkExportDocument> documents = plan.stream()
                     .map(documentPlan -> toDocument(jobId, documentPlan, now))

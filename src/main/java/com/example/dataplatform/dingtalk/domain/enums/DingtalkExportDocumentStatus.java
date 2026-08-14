@@ -8,5 +8,6 @@ public enum DingtalkExportDocumentStatus {
     RUNNING,
     SUCCESS,
     FAILED,
-    SKIPPED
+    SKIPPED,
+    EXCLUDED
 }

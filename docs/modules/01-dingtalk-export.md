@@ -26,7 +26,7 @@
 - 导出 Markdown、DOCX 图片和常见顶层文件；处理引用文档和允许下载的附件。
 - 根据远端版本、更新时间和本地缓存完整性决定导出或跳过。
 - 通过 staging 目录和原子移动发布不可变版本缓存。
-- 从不可变缓存发布按钉钉知识库目录组织的最新可读快照和失败报告。
+- 从不可变缓存发布按钉钉知识库目录组织的最新可读快照，并在报告中区分主动排除与真实失败。
 - 记录 Job/Document 状态、实时进度、错误码、重试次数和同步状态。
 - 应用启动时识别上一 JVM 遗留的活动 Job，将 Job 和其中仍活动的文档统一终结为可诊断的中断失败。
 - 对远程下载执行 HTTPS、主机允许列表、DNS 公网地址、重定向和大小校验。
@@ -76,10 +76,12 @@
 | `dingtalk/service/impl/WikiPathParser.java` | `parse` | 拆分知识库名和目录段 | Service、交付路径解析器 | 无外部依赖 |
 | `dingtalk/service/impl/DingtalkWikiPathResolver.java` | `resolve` | 逐级定位工作区和目录 UUID | Service | `DingtalkClient` |
 | `dingtalk/service/impl/DingtalkDocumentCollector.java` | `collect` | 分页、递归收集文件节点 | Service | `DingtalkClient` |
-| `dingtalk/service/impl/DingtalkDocumentIncrementalPlanner.java` | `createPlan` | 判定 `PENDING` 或 `SKIPPED` | Service | 同步状态 Mapper、缓存校验器 |
+| `dingtalk/policy/DingtalkDocumentScopePolicy.java` | `excludedExtension` | 统一识别不属于当前文本导出范围的顶层扩展名 | Planner、Worker、可读快照发布器 | 无外部依赖 |
+| `dingtalk/service/impl/DingtalkDocumentIncrementalPlanner.java` | `createPlan` | 判定 `EXCLUDED`、`PENDING` 或 `SKIPPED` | Service | 范围策略、同步状态 Mapper、缓存校验器 |
 | `dingtalk/service/impl/DingtalkDocumentTaskScheduler.java` | `process` | 并发执行、超时、取消迟到结果、刷新进度 | Service | Worker、进度 Service、文档 Mapper |
 | `dingtalk/service/impl/DingtalkDocumentExportWorker.java` | `exportDocument` | 单文档格式判断、导出、转换、引用和附件 | Scheduler | `DingtalkClient`、文档/文件组件 |
 | `dingtalk/service/cache/ImmutableDocumentCachePublisher.java` | `publish` | 校验 staging 并发布版本缓存 | Service | `DocumentCacheValidator`、文件系统 |
+| `dingtalk/service/cache/ReadableDocumentSnapshotPublisher.java` | `publish` | 发布 `exported` 可读快照及排除/失败报告 | Service | 范围策略、缓存校验器、文件系统 |
 | `dingtalk/recovery/DingtalkExportRecoveryRunner.java` | `run` | 记录启动边界并在应用启动后执行一次恢复 | Spring Boot | `DingtalkExportRecoveryService` |
 | `dingtalk/recovery/DingtalkExportRecoveryService.java` | `failInterruptedJobs` | 事务性终结启动前遗留的活动 Job 和活动文档 | Recovery Runner | Job/Document Mapper |
 | `dingtalk/client/DingtalkHttpClient.java` | `list*`、`submitExport`、`queryExportTask`、`downloadFile` | 真实钉钉调用与受限下载 | Resolver、Collector、Worker | 钉钉 OpenAPI、`SafeRemoteDownloadPolicy` |
@@ -157,13 +159,13 @@
 #### 代码如何实现
 
 1. Service 以 `outputDirectory/cache` 作为可信缓存根目录。
-2. `DingtalkDocumentIncrementalPlanner.createPlan` 查询 `dingtalk_document_sync_state`。
-3. 没有同步状态、远端版本/时间变化、缓存目录缺失或校验失败时生成 `PENDING`；版本相同且缓存完整时生成 `SKIPPED`。
+2. `DingtalkDocumentIncrementalPlanner.createPlan` 先用 `DingtalkDocumentScopePolicy` 判断顶层文件类型；`.able`、`.amind`、`.dlink`（大小写不敏感）直接生成 `EXCLUDED`，不会查询缓存或进入调度器。
+3. 其余文档再查询 `dingtalk_document_sync_state`：没有同步状态、远端版本/时间变化、缓存目录缺失或校验失败时生成 `PENDING`；版本相同且缓存完整时生成 `SKIPPED`。
 4. Service 每 500 条调用 `DingtalkExportDocumentMapper.batchInsert`，避免单条 SQL 无限增长。
 5. Scheduler 只执行 `PENDING`，`DingtalkExportProgressService` 按文档状态聚合并回写 Job 的五个计数。
 6. 导出成功并完成缓存发布后，Service 更新 `dingtalk_document_sync_state`；失败不会覆盖上一次成功状态。
 
-Job 状态：`PENDING -> RUNNING -> SUCCESS | PARTIAL_SUCCESS | FAILED`。文档状态：`PENDING -> RUNNING -> SUCCESS | FAILED`，或直接 `SKIPPED`。
+Job 状态：`PENDING -> RUNNING -> SUCCESS | PARTIAL_SUCCESS | FAILED`。文档状态：`PENDING -> RUNNING -> SUCCESS | FAILED`，也可以在计划阶段直接成为 `SKIPPED` 或 `EXCLUDED`。`EXCLUDED` 计入 `totalDocs`，但不计入导出成功数或失败数。
 
 #### 正常链路示例
 
@@ -172,7 +174,7 @@ Job 状态：`PENDING -> RUNNING -> SUCCESS | PARTIAL_SUCCESS | FAILED`。文档
 #### 异常与边界
 
 - Job 文档数超过 `document-delivery.max-documents-per-job` 时，导出 Job 以 `DOCUMENT_DELIVERY_LIMIT_EXCEEDED` 失败。
-- 单文档失败只增加 `failed_docs`；存在成功和失败时 Job 为 `PARTIAL_SUCCESS`。
+- 单文档失败只增加 `failed_docs`；存在成功和失败时 Job 为 `PARTIAL_SUCCESS`。主动排除不会制造失败数。
 - 进度以文档表为事实来源，不根据线程内计数猜测。
 
 #### 如何验证
@@ -189,7 +191,7 @@ Job 状态：`PENDING -> RUNNING -> SUCCESS | PARTIAL_SUCCESS | FAILED`。文档
 
 1. Scheduler 把文档状态改为 `RUNNING`，调用 `DingtalkDocumentExportWorker.exportDocument`。
 2. Worker 在 `.staging/<jobId>/<dentryUuid>` 下准备独占临时目录。
-3. 对具有明确扩展名的顶层文件选择对应导出格式；`.axls` 转为 `xlsx`。`.able`、`.amind`、`.dlink` 当前快速失败。
+3. 对具有明确扩展名的顶层文件选择对应导出格式；`.axls` 转为 `xlsx`。正常链路中 `.able`、`.amind`、`.dlink` 已在 Planner 标记为 `EXCLUDED`；Worker 仍做一次防御检查，若被直接调用也立即返回 `EXCLUDED`，不请求钉钉、不重试且不写错误码。
 4. 普通文档先导出 Markdown，再导出 DOCX 提取图片，`MarkdownImageLocalizer` 把图片引用改为 `assets/`。
 5. Markdown 中的钉钉文档链接递归导出到 `references/`；具有受支持扩展名的 HTTPS 文件下载到 `attachments/`。
 6. 如果钉钉提示“只能导出为某格式”，Worker 按提示降级为顶层文件或引用附件。
@@ -203,7 +205,7 @@ Job 状态：`PENDING -> RUNNING -> SUCCESS | PARTIAL_SUCCESS | FAILED`。文档
 #### 异常与边界
 
 - 临时网络错误、下载失败和轮询超时按配置最多重试 2 次，退避从 3 秒增长到最多 30 秒。
-- 权限、资源不存在、无效参数和明确不支持的格式不会盲目重试。
+- 权限、资源不存在和无效参数不会盲目重试；明确位于当前范围外的三种顶层扩展名不会进入失败或重试链路。
 - 引用或附件失败通常保留原链接并写 warning，不让整篇主文档必然失败。
 - 循环引用通过访问中的 `dentryUuid` 集合阻止无限递归。
 - Scheduler 的单文档超时默认 600 秒；超时后写 `DINGTALK_EXPORT_TIMEOUT`，迟到结果不能覆盖超时终态。
@@ -254,7 +256,7 @@ Job 状态：`PENDING -> RUNNING -> SUCCESS | PARTIAL_SUCCESS | FAILED`。文档
 2. 应用启动完成后，最高优先级 `ApplicationRunner` 调用 `DingtalkExportRecoveryService.failInterruptedJobs(startupCutoff)` 一次。
 3. `findActiveUpdatedBefore` 只查询 `updated_at < startupCutoff` 且状态为 `PENDING/RUNNING` 的 Job；终态 Job 和边界之后创建的 Job 不参与恢复。
 4. 对每个遗留 Job，只把 `PENDING/RUNNING` 文档改为 `FAILED`，写入 `DINGTALK_EXPORT_INTERRUPTED`、中断说明和结束时间，同时清空可能不可信的 `local_path`。
-5. 已经 `SUCCESS/SKIPPED/FAILED` 的文档保持原状态和原错误；随后按文档表重新计算 Job 的总数、成功数和失败数，清零活动计数，并把 Job 终结为 `FAILED/DINGTALK_EXPORT_INTERRUPTED`。
+5. 已经 `SUCCESS/SKIPPED/EXCLUDED/FAILED` 的文档保持原状态和原错误；随后按文档表重新计算 Job 的总数、成功数和失败数，清零活动计数，并把 Job 终结为 `FAILED/DINGTALK_EXPORT_INTERRUPTED`。
 6. 整批恢复在一个事务中执行。数据库更新失败会回滚并导致启动失败，避免只终结部分记录后继续接受定时任务。
 
 #### 正常链路示例
@@ -458,9 +460,21 @@ Content-Type: application/json
 
 - 背景与目标：不可变缓存发布后，`local_path` 指向 `cache/<workspace-hash>/<dentryUuid>/<versionKey>`，适合增量复用和程序读取，但人工无法按钉钉知识库目录浏览。新增 `exported` 镜像，同时保留缓存及数据库契约。
 - 输出结构：`outputDirectory/cache` 仍是唯一规范缓存；`outputDirectory/exported/<workspace>/<folder...>` 是给人查看的最新快照；构建过程使用 `.readable-staging`，替换时短暂使用 `.readable-backup`，工作区锁文件位于 `.readable-locks`。
-- 发布顺序：Worker 完成 -> `ImmutableDocumentCachePublisher` 发布 `SUCCESS` 缓存并更新同步状态 -> 重新读取本 Job 全部文档 -> `ReadableDocumentSnapshotPublisher` 复制 `SUCCESS/SKIPPED` 缓存 -> 替换受管快照范围 -> 结束 Job。可读发布失败会让 Job 进入 `FAILED`，已经发布的不可变缓存保持有效。
+- 发布顺序：Worker 完成 -> `ImmutableDocumentCachePublisher` 发布 `SUCCESS` 缓存并更新同步状态 -> 重新读取本 Job 全部文档 -> `ReadableDocumentSnapshotPublisher` 复制 `SUCCESS/SKIPPED` 缓存并记录 `EXCLUDED/FAILED` -> 替换受管快照范围 -> 结束 Job。可读发布失败会让 Job 进入 `FAILED`，已经发布的不可变缓存保持有效。
 - 路径语义：根知识库任务替换 `exported/<workspace>`；子目录任务只替换 `exported/<workspace>/<configured-folder...>`，保留兄弟子目录和其他知识库。Windows 非法字符经过安全化；可能冲突的名称使用稳定短哈希区分，并记录到报告。
-- 内容与报告：每篇文档复制完整缓存目录，包括 `README.md`、`manifest.json`、`assets`、`attachments` 和 `references`。失败文档不复制旧内容，在发布范围根目录的 `_export-report.json` 记录 UUID、名称、来源路径和错误码，不写可能包含敏感 URL 的原始错误消息。
+- 内容与报告：每篇可用文档复制完整缓存目录，包括 `README.md`、`manifest.json`、`assets`、`attachments` 和 `references`。`_export-report.json` 的 `excludedDocuments` 保存主动排除项的 UUID、名称、来源路径、`reasonCode=UNSUPPORTED_TOP_LEVEL_EXTENSION` 和扩展名；`failedDocuments` 只保存真实导出失败的 UUID、名称、来源路径和错误码。两类记录都不复制旧内容，也不写可能包含敏感 URL 的原始错误消息。
 - 安全与一致性：发布前重新校验 `local_path` 必须位于 `cache` 且 manifest UUID 匹配；复制时拒绝符号链接和越界路径；同一输出根目录下同一工作区通过进程锁和文件锁串行发布；先完整构建再以备份/恢复方式替换旧快照。
 - 自动化验证：`ReadableDocumentSnapshotPublisherTests` 覆盖根层级、子树替换、`SKIPPED` 复用、失败报告、旧文件清除、缓存不变、越界路径、符号链接、名称冲突和多工作区隔离；编排测试验证发布器接收最新的成功及跳过记录。2026-08-10 全量 `mvn test` 共 189 个测试，188 通过、0 失败、0 错误、1 个容量 smoke 默认跳过。
 - 明确限制：钉钉空目录没有持久化到数据库，因此本 Task 不能恢复空目录；历史版本曾写在 `outputDirectory` 根部的旧可读文件夹不自动删除，只管理新增的 `exported`；`exported` 是最新人工快照，不替代 ZIP 交付和 `local_path`。
+
+## 14. Task 2026-08-14：区分主动排除与真实导出失败
+
+- 背景与目标：Task 14 的真实 RAG 构建被旧 `_export-report.json` 中 20 条 `failedDocuments` 阻断。逐条核对后发现其中 19 条是当前钉钉导出 API 明确不支持的非文本对象（13 个 `.able`、5 个 `.dlink`、1 个 `.amind`），只有 1 个 `.xlsx` 属于本应支持但实际失败的文档。本 Task 要让导出端生成可信分类，避免 RAG 把“产品范围外”误认为“导出链路故障”。
+- 增强前：`.able/.amind/.dlink` 进入 Worker 后以 `DINGTALK_EXPORT_FAILED` 终止，与网络、权限、转换或 `.xlsx` 导出失败混在 `failedDocuments` 中；下游无法判断该不该阻断索引。
+- 增强后：`DingtalkDocumentScopePolicy` 以大小写不敏感规则识别三种扩展名；Planner 直接创建 `EXCLUDED` 文档计划，Worker 对绕过 Planner 的直接调用做相同防御。排除项不调用钉钉、不重试、不写 `errorCode/errorMessage/localPath`，计入 Job 总文档数但不计入成功或失败数。
+- 报告契约：`ReadableDocumentSnapshotPublisher` 只允许范围策略能解释的文档使用 `EXCLUDED`，否则拒绝发布，防止普通失败伪装成排除项。新版 `_export-report.json` 新增 `excludedDocuments`；原 `failedDocuments` 保持字段名和语义，因此旧消费者仍能读取失败列表，新消费者可以严格区分两类结果。
+- 状态与持久化：没有新增数据库字段或迁移；`DingtalkExportDocumentStatus.EXCLUDED` 通过现有字符串状态列和 MyBatis result map 往返。`DingtalkExportProgressService` 将它纳入 `totalDocs`。文档交付打包仍只消费 `SUCCESS/SKIPPED`，所以排除对象不会进入 ZIP；它目前也不会出现在 ZIP 原有失败清单中，这是本 Task 不跨入交付模块的已知边界。
+- 自动化验证：范围策略、状态枚举与 H2 Mapper、Planner、Worker、进度统计、可读快照报告以及 RAG 下游联合测试共 49/49 通过。完整 `mvn clean test` 共 338 个测试，319 通过、19 个条件 smoke 跳过、0 失败、0 错误。
+- 真实快照事实：磁盘上的 exported 仍由旧代码生成，所以只读 smoke 仍得到 `documents=459`、`exclusions=0`、`coverageFailures=20`、`issues=0`；代码不会根据旧失败项文件名偷偷重分类。必须用新版重新同步后，才预计得到 19 条可信排除项；剩余 `.xlsx` 只有成功导出或被真实修复后，`failedDocuments` 才能归零。
+- 人工验收：重新同步包含上述对象的知识库，打开范围根目录 `_export-report.json`，确认三种非文本扩展名只出现在 `excludedDocuments`，`.xlsx` 不得被排除；再运行 RAG 快照 smoke。预期 `sourceExclusions=19` 且 `coverageFailures` 仅保留尚未修复的真实失败。失败时保留 Job 文档状态、报告内容、文档名/扩展名和导出日志；不要手工改报告绕过闸门。
+- 兼容性与限制：没有新依赖、配置、HTTP 接口、数据库迁移或真实钉钉写操作，也没有修改用户的 `application.yml`。排除集合目前是代码中的明确产品策略；未来增加格式支持时必须先修改策略和导出实现，再用新快照验证，不能只在 RAG 端忽略失败。

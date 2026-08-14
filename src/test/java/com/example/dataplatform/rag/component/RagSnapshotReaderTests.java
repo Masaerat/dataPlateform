@@ -7,6 +7,7 @@ import com.example.dataplatform.rag.domain.internal.RagSnapshotIssue;
 import com.example.dataplatform.rag.domain.internal.RagSnapshotScanResult;
 import com.example.dataplatform.rag.domain.internal.RagSourceCoverageFailure;
 import com.example.dataplatform.rag.domain.internal.RagSourceDocument;
+import com.example.dataplatform.rag.domain.internal.RagSourceExclusion;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,7 +41,7 @@ class RagSnapshotReaderTests {
         createDocument(workspaceB.resolve("Copy.adoc"), "copy-uuid", "Copy",
                 "# Shared content", List.of());
         writeReport(workspaceA, "Workspace A", "failed-uuid", "Missing sheet",
-                List.of("Folder", "Missing sheet.able"), "DINGTALK_EXPORT_FAILED");
+                List.of("Folder", "Missing sheet.xlsx"), "DINGTALK_EXPORT_FAILED");
 
         RagSnapshotScanResult result = reader.scan(exported);
 
@@ -69,7 +70,10 @@ class RagSnapshotReaderTests {
 
         assertThat(result.coverageFailures()).containsExactly(new RagSourceCoverageFailure(
                 "workspace-a", "Workspace A", "failed-uuid", "Missing sheet",
-                "Folder/Missing sheet.able", "DINGTALK_EXPORT_FAILED"));
+                "Folder/Missing sheet.xlsx", "DINGTALK_EXPORT_FAILED"));
+        assertThat(result.sourceExclusions()).containsExactly(new RagSourceExclusion(
+                "workspace-a", "Workspace A", "excluded-uuid", "Unsupported table.able",
+                "Folder/Unsupported table.able", "UNSUPPORTED_TOP_LEVEL_EXTENSION", ".able"));
         assertThat(result.issues()).isEmpty();
     }
 
@@ -194,6 +198,13 @@ class RagSnapshotReaderTests {
                              String errorCode) throws Exception {
         objectMapper.writeValue(workspace.resolve("_export-report.json").toFile(), java.util.Map.of(
                 "workspaceName", workspaceName,
+                "excludedDocuments", List.of(java.util.Map.of(
+                        "dentryUuid", "excluded-uuid",
+                        "docName", "Unsupported table.able",
+                        "sourcePath", List.of("Folder", "Unsupported table.able"),
+                        "reasonCode", "UNSUPPORTED_TOP_LEVEL_EXTENSION",
+                        "extension", ".able"
+                )),
                 "failedDocuments", List.of(java.util.Map.of(
                         "dentryUuid", dentryUuid,
                         "docName", docName,

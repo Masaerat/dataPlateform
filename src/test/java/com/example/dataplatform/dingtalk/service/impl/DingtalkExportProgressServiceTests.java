@@ -37,7 +37,8 @@ class DingtalkExportProgressServiceTests {
                 new DingtalkDocumentStatusCount(DingtalkExportDocumentStatus.PENDING, 2),
                 new DingtalkDocumentStatusCount(DingtalkExportDocumentStatus.RUNNING, 1),
                 new DingtalkDocumentStatusCount(DingtalkExportDocumentStatus.SUCCESS, 3),
-                new DingtalkDocumentStatusCount(DingtalkExportDocumentStatus.FAILED, 1)
+                new DingtalkDocumentStatusCount(DingtalkExportDocumentStatus.FAILED, 1),
+                new DingtalkDocumentStatusCount(DingtalkExportDocumentStatus.EXCLUDED, 2)
         ));
 
         DingtalkExportProgressService progressService = new DingtalkExportProgressService(jobMapper, documentMapper);
@@ -50,7 +51,7 @@ class DingtalkExportProgressServiceTests {
         assertThat(updatedJob.getValue().getRunningDocs()).isEqualTo(1);
         assertThat(updatedJob.getValue().getExportedDocs()).isEqualTo(3);
         assertThat(updatedJob.getValue().getFailedDocs()).isEqualTo(1);
-        assertThat(updatedJob.getValue().getTotalDocs()).isEqualTo(7);
+        assertThat(updatedJob.getValue().getTotalDocs()).isEqualTo(9);
         assertThat(updatedJob.getValue().getUpdatedAt()).isNotNull();
     }
 }

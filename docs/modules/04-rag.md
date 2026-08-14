@@ -16,7 +16,7 @@
   -> rag.component 超长结构类型化拆分（Task 7 已验收）
   -> rag.component Embedding 顺序批处理（Task 8 已验收）
   -> rag.index Lucene 文本/向量全量索引与原子发布（Task 9 已验收）
-  -> rag.pipeline 全链路完整性检查与构建编排（Task 14 已验收）
+  -> rag.pipeline 全链路完整性检查与构建编排（Task 14 已验收，Task 15 区分排除与失败）
   -> rag.retrieval SmartCN/BM25 文本召回（Task 10 已验收）
   -> rag.retrieval 查询 Embedding + Lucene KNN 向量召回（Task 11 已验收）
   -> rag.retrieval RRF 混合融合（Task 12 已验收）
@@ -26,7 +26,7 @@
   -> rag.evaluation 回答质量评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本。Task 14 的 `RagIndexBuildPipeline` 首次把 Task 1–9 串成一个直接方法，并在任何源覆盖、扫描、切块或向量缺口时阻止调用发布器。Task 10/11 分别由 `RagBm25Retriever` 和 `RagVectorRetriever` 从同类 current 快照做知识库过滤召回，Task 12 用 RRF 融合，Task 13 用 JSONL 标注集比较三路 HitRate、Recall 和 MRR。本地或线上模型的 HTTP 差异仍留在模型适配器中。当前没有自动触发、rerank、Controller 或回答，评测报告也不是最终答案。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本。Task 14 的 `RagIndexBuildPipeline` 首次把 Task 1–9 串成一个直接方法，并在任何源覆盖、扫描、切块或向量缺口时阻止调用发布器；Task 15 允许导出端明确声明的范围排除通过闸门，但真实覆盖失败仍然阻断。Task 10/11 分别由 `RagBm25Retriever` 和 `RagVectorRetriever` 从同类 current 快照做知识库过滤召回，Task 12 用 RRF 融合，Task 13 用 JSONL 标注集比较三路 HitRate、Recall 和 MRR。本地或线上模型的 HTTP 差异仍留在模型适配器中。当前没有自动触发、rerank、Controller 或回答，评测报告也不是最终答案。
 
 ## 2. 当前范围
 
@@ -37,7 +37,7 @@ Task 1 实现只读 ingestion：
 - 同时存在物理 `README.md` 和 `manifest.json` 的目录才会成为有效文档。
 - 正文按 UTF-8 读取，并对原始 UTF-8 字节计算 SHA-256。
 - `references` 下的每次引用都保留为独立文档出现位置，并记录直接父文档和引用深度。
-- `_export-report.json` 中的 `failedDocuments` 转换为结构化的源覆盖缺口。
+- `_export-report.json` 中的 `excludedDocuments` 转换为结构化的主动排除项，`failedDocuments` 转换为必须处理的源覆盖缺口。
 - 单篇坏文档被跳过并产生 `RagSnapshotIssue`，其他文档继续读取。
 
 Task 2 在内存中处理 Task 1 返回的 `List<RagSourceDocument>`：
@@ -110,7 +110,7 @@ exported/
 
 ### 4.1 `RagSourceDocument`
 
-`RagSourceDocument`、`RagSourceCoverageFailure`、`RagSnapshotIssue` 和 `RagSnapshotScanResult` 位于 `rag/domain/internal`；问题枚举位于 `rag/domain/enums`。这些对象只表达 RAG 读取结果，不包含文件遍历方法。
+`RagSourceDocument`、`RagSourceExclusion`、`RagSourceCoverageFailure`、`RagSnapshotIssue` 和 `RagSnapshotScanResult` 位于 `rag/domain/internal`；问题枚举位于 `rag/domain/enums`。这些对象只表达 RAG 读取结果，不包含文件遍历方法。
 
 每个可读取的文档出现位置对应一个 `RagSourceDocument`：
 
@@ -131,9 +131,11 @@ exported/
 
 对象列表不可修改，`sourceWarnings` 也会防御性复制。ingestion 不根据 `contentHash` 去重：相同内容位于不同路径或不同知识库时仍产生多个对象，随后才由 `RagDocumentCanonicalizer` 合并。这个边界使读取数量能够反映快照真实出现位置，去重数量也能单独观测。
 
-### 4.2 `RagSourceCoverageFailure`
+### 4.2 `RagSourceExclusion` 与 `RagSourceCoverageFailure`
 
-`_export-report.json` 的每个 `failedDocuments` 条目会转换为一个覆盖缺口，保存知识库、UUID、文档名、原始路径和导出错误码。它不是扫描器自身的错误，而是告诉后续系统：“源知识库中存在这篇文档，但当前快照没有可检索正文。”
+`_export-report.json` 的每个 `excludedDocuments` 条目会转换为 `RagSourceExclusion`，保存知识库、UUID、文档名、原始路径、原因码和扩展名。它表示上游已根据明确策略判定该对象不属于当前文本 RAG 范围，可以被 pipeline 接受并计入报告。
+
+每个 `failedDocuments` 条目仍转换为 `RagSourceCoverageFailure`，保存知识库、UUID、文档名、原始路径和导出错误码。它不是扫描器自身错误，而是告诉后续系统：“源知识库中存在本应导出的文档，但当前快照没有可检索正文。”任何一条都会继续阻断完整索引构建。旧报告没有 `excludedDocuments` 时按空列表兼容，RAG 不会根据失败项的文件名自行重新分类。
 
 ### 4.3 `RagSnapshotIssue`
 
@@ -151,7 +153,7 @@ issue 表示读取快照时发生的局部问题。`RagSnapshotIssueCode` 当前
 
 ### 4.4 `RagSnapshotScanResult`
 
-一次扫描返回三组不可修改列表：`documents`、`coverageFailures` 和 `issues`。三组结果都按知识库与路径确定性排序，因此同一快照重复扫描不会因为文件系统枚举顺序不同而改变后续索引输入顺序。
+一次扫描返回四组不可修改列表：`documents`、`sourceExclusions`、`coverageFailures` 和 `issues`。四组结果都按知识库与路径确定性排序，因此同一快照重复扫描不会因为文件系统枚举顺序不同而改变后续索引输入顺序。`sourceExclusions` 可以非空；`coverageFailures` 和 `issues` 必须为空，pipeline 才会继续。
 
 ### 4.5 Task 2 的数据对象
 
@@ -339,7 +341,7 @@ Task 14 没有把算法塞进一个新 Service，而是增加一个只负责顺�
 | 对象 | 职责 |
 | --- | --- |
 | `RagIndexBuildPipeline` | 接收 exported 根目录，一次调用串联扫描、规范化、解析、切块、Embedding 和原子发布；每个阶段前后执行完整性检查并记录日志 |
-| `RagIndexBuildReport` | 只保存成功构建的路径、各阶段数量、模型、Embedding 批次、发布结果和耗时，不把正文、AST 或全部向量继续挂在返回对象上 |
+| `RagIndexBuildReport` | 只保存成功构建的路径、来源文档数、主动排除数、真实失败数、各阶段数量、模型、Embedding 批次、发布结果和耗时，不把正文、AST 或全部向量继续挂在返回对象上 |
 | `RagIndexBuildTimings` | 分别保存扫描、规范化、解析、切块、Embedding、发布和总耗时，并保证所有时长非负且总耗时覆盖阶段耗时 |
 
 成功报告的数量必须能互相证明：`sourceDocuments = canonicalDocuments + duplicateOccurrences`，每个规范文档都必须至少产生一个 chunk，每个 chunk 恰好对应一个向量，Embedding 成功批数等于尝试批数，最后还要与 manifest 的文档、来源、chunk、向量、模型和 token 数逐项一致。这样调用方拿到报告就代表 `CURRENT` 已经指向一个经过重开校验的完整版本，而不是某个中间阶段成功。
@@ -358,7 +360,7 @@ RagSnapshotScanResult result = reader.scan(Path.of("C:/exports/exported"));
 1. 把输入根目录转成绝对规范路径；根目录为空、不存在、不是目录、不可读或本身是符号链接时，抛出公共 `BusinessException`，错误码为 `RAG_SNAPSHOT_ROOT_INVALID`。
 2. 按目录名排序读取每个知识库，不把根目录中的普通文件当作知识库。
 3. 使用不跟随符号链接的文件树遍历收集候选文档和 `_export-report.json`；跳过正文之外的 `assets`、`attachments`。
-4. 先读取报告，确定 `workspaceName` 并收集源覆盖失败。
+4. 先读取报告，确定 `workspaceName`，分别收集主动排除项和源覆盖失败；旧报告缺少 `excludedDocuments` 时按空列表处理。
 5. 按目录深度和相对路径读取文档，使父文档先于引用文档处理。
 6. 校验 manifest，检查 Markdown 大小，严格按 UTF-8 解码并计算 SHA-256。
 7. 根据物理候选目录建立直接父引用关系；父文档读取失败不会导致可读子引用一起丢失。
@@ -557,7 +559,7 @@ RagIndexBuildReport report = pipeline.build(
 
 一次 `build` 按以下顺序执行：
 
-1. 规范化输入路径并调用 `RagSnapshotReader`。零文档、任何 `_export-report.json` 覆盖失败或任何扫描 issue 都以 `RAG_INDEX_PIPELINE_INCOMPLETE` 停止；此时尚未调用 tokenizer、Embedding 或发布器。
+1. 规范化输入路径并调用 `RagSnapshotReader`。零文档、任何 `_export-report.json` 真实覆盖失败或任何扫描 issue 都以 `RAG_INDEX_PIPELINE_INCOMPLETE` 停止；可信 `sourceExclusions` 可以非空并进入成功报告，此时仍不会成为待切块文档。若被阻断，尚未调用 tokenizer、Embedding 或发布器。
 2. 将所有可读出现位置规范化和精确去重；结果必须至少有一篇规范文档。
 3. 无损解析所有规范文档，再按现有 512/768/96 规则切块。每篇规范文档都必须至少产生一个 chunk，并且 oversized 与 split failure 都必须为 0。
 4. 用注入的 `RagEmbeddingClient` 顺序批处理全部 chunk。`completed`、失败批次、向量数和 chunk 数必须完全一致；失败消息保留原模型错误码和批次位置。
@@ -727,7 +729,7 @@ Task 11 的 3,667-chunk 容量 smoke 用确定性假向量隔离 KNN/过滤/元�
 
 Task 13 默认最多读取 1,000 题，但它是顺序离线工具，不是在线并发接口。每题会打开两次 Lucene reader（BM25 和 KNN）并执行一次 Query Embedding；本地模型总耗时会近似随题数线性增长。首轮建议人工审核 20–50 题，确保标签可信后再扩大。仓库中的三条中文 JSONL 只是无敏感内容的格式与自动测试夹具，不能作为当前知识库的真实质量结论；nDCG 需要分级相关性标签，当前二元相关标注阶段暂不实现。
 
-Task 14 对当前真实 exported 的首次运行在扫描后发现 459 个可读出现位置和 20 条源覆盖失败，因此按设计在 Embedding 前返回 `RAG_INDEX_PIPELINE_INCOMPLETE`。这次运行没有创建 `C:\rag-index`，也没有 `CURRENT`。它证明完整性闸门生效，但不能证明 3,667 个真实 chunk 的本机全量 Embedding 耗时；必须先重新导出失败文档，使覆盖失败为 0，再测完整构建时间、峰值内存和最终索引大小。
+Task 14 对当前真实 exported 的首次运行在扫描后发现 459 个可读出现位置和 20 条源覆盖失败，因此按设计在 Embedding 前返回 `RAG_INDEX_PIPELINE_INCOMPLETE`。Task 15 核对出其中 19 条为 `.able/.dlink/.amind` 的明确范围排除，1 条 `.xlsx` 为真实失败，但磁盘报告仍是旧格式，所以当前只读结果仍为 0 条排除和 20 条失败。必须先用新版重新同步，使报告预计变为 19 条排除；`.xlsx` 成功后真实覆盖失败才能归零，再测完整构建时间、峰值内存和最终索引大小。
 
 ## 7. 自动化与人工验证
 
@@ -736,13 +738,13 @@ Task 14 对当前真实 exported 的首次运行在扫描后发现 459 个可读
 - 多知识库读取、稳定排序和相同内容不去重。
 - 一级、二级引用的直接父 UUID 与深度。
 - manifest warnings、SHA-256 和绝对源目录。
-- 导出失败报告转换。
+- 主动排除报告与真实失败报告分别转换，旧报告没有排除字段时兼容为空。
 - 不完整文档、坏 manifest、超大 Markdown 的失败隔离。
 - 父文档损坏时仍保留可读引用。
 - 跳过 `assets` 与 `attachments`。
 - 无效根目录整次失败。
 
-`RagSnapshotRealCorpusSmokeTests` 默认跳过，传入 `rag.snapshot.root` 才读取真实快照。2026-08-11 对 `C:\Users\Administrator\Desktop\output\exported` 的只读结果为：459 个文档出现位置、20 条源覆盖失败、0 条扫描 issue。
+`RagSnapshotRealCorpusSmokeTests` 默认跳过，传入 `rag.snapshot.root` 才读取真实快照。2026-08-14 对 `C:\Users\Administrator\Desktop\output\exported` 的只读结果为：459 个文档出现位置、0 条主动排除、20 条源覆盖失败、0 条扫描 issue。0/20 是旧报告契约的真实读数，不代表新版分类没有生效。
 
 `RagDocumentCanonicalizerTests` 的 13 个测试覆盖：空输入；BOM 与三种换行；Markdown 结构和尾随空格原样保留；相同或不同 UUID 的精确内容合并；相似内容不合并；主来源排序；输入顺序不影响结果；来源去重；集合不可修改；空输入元素拒绝。`RagCanonicalizationRealCorpusSmokeTests` 使用同一个 `rag.snapshot.root`，2026-08-12 的真实结果为 459 个输入出现位置、378 个规范文档、81 个重复出现位置、459 个保留来源。
 
@@ -949,9 +951,9 @@ $env:JAVA_HOME='E:\JDK\JDK21'
   '-DargLine=-Xmx768m -XX:+UseSerialGC' test
 ```
 
-第一条当前为 66/66，覆盖完整成功以及 null 输入、覆盖失败、扫描 issue、超长结构、Embedding 失败和意外阶段异常，所有失败都检查旧 `CURRENT` 不变。第二条当前为 334 个测试中 315 通过、19 个条件跳过。第三条会写指定索引目录，所以先确认路径；当前这份 exported 的预期结果不是成功发布，而是在约 2 秒后报告 20 条源覆盖失败，并确认 `C:\rag-index` 和 `CURRENT` 都不存在。重新同步使覆盖失败归零后，再运行第三条应看到唯一版本、零诊断、相等的 chunk/向量数、全部规范文档被切块、1024 维和最终索引目录；补齐文档后的数量必须以新快照为准，不能继续套用缺文档时的 459/378/3,667。若失败，收集 pipeline 错误码、阶段、首个快照 issue 或失败批次、`_export-report.json`、Ollama 状态和 surefire 报告；成功测试会保留 `C:\rag-index`，需要清理时只能在确认不再使用后处理该明确目录。
+Task 15 完成后的相关定向集合为 49/49，覆盖范围分类、导出状态、报告拆分、RAG 读取，以及 pipeline 接受主动排除和拒绝真实失败。完整回归共 338 个测试，319 通过、19 个条件跳过。第三条会写指定索引目录，所以先确认路径；当前旧 exported 的预期结果仍是报告 20 条源覆盖失败并保持 `C:\rag-index`/`CURRENT` 不存在。用新版重新同步后，应先看到预计 19 条 `sourceExclusions`；只有 `.xlsx` 成功且 `coverageFailures=0` 后，真实构建才应看到唯一版本、零扫描/切块诊断、相等的 chunk/向量数、全部规范文档被切块、1024 维和最终索引目录。补齐后的数量必须以新快照为准，不能继续套用旧的 459/378/3,667。若失败，收集 pipeline 错误码、阶段、四组扫描数量、首个 issue 或失败批次、`_export-report.json`、Ollama 状态和 surefire 报告；成功测试会保留 `C:\rag-index`，需要清理时只能在确认不再使用后处理该明确目录。
 
-人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
+人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查四个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；新版报告中的明确排除只进入 `sourceExclusions`，真实失败只进入 `coverageFailures`。失败时先按知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
 ## 8. Task 1 实现记录：统一读取 exported 快照
 
@@ -1162,3 +1164,15 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 - 真实环境证据：本机官方 tokenizer 和 Ollama `bge-m3` 均存在，但当前 `C:\Users\Administrator\Desktop\output\exported` 报告 20 条源覆盖失败。显式运行 smoke 后 pipeline 在约 2 秒内返回 `RAG_INDEX_PIPELINE_INCOMPLETE`，没有进入全量 Embedding，磁盘确认没有创建 `C:\rag-index` 或 `CURRENT`。这是批准的严格行为，不是通过忽略报告修复的测试失败。
 - 人工验收：先查看各知识库范围根目录的 `_export-report.json`，重新同步其中 20 条失败文档；运行 Task 1 真实 smoke，确认 `coverageFailures=0` 且 `issues=0`。然后运行本节真实构建命令，预期打印唯一版本、补齐后的实际来源/规范文档/chunk/批次数、相等的 chunk 与向量数和 1024 维，并检查 `C:\rag-index\CURRENT` 指向存在的 `versions/idx_*`。失败时保留错误码、阶段、报告、Ollama 状态、current 和目录清单。
 - 兼容性与边界：没有新依赖、配置、索引 schema、数据库、HTTP 接口或用户 `application.yml` 变化。当前方法同步全量执行，无自动触发、互斥构建任务、取消、重试、恢复、增量、旧版本清理或进度持久化；完整真实模型索引尚因源覆盖缺口未生成。Task 14 已实现、通过可执行范围内的验证并由用户验收。
+
+## 23. Task 15 实现记录：区分主动排除与真实导出失败
+
+- 背景与目标：真实快照的 20 条 `failedDocuments` 中，19 条实际是当前文本产品范围明确不支持的 `.able/.dlink/.amind` 对象，只有 1 条 `.xlsx` 是本应导出却失败的文档。若继续把两类结果混为一谈，严格 pipeline 永远无法发布；若简单忽略全部失败，又会把真实缺文档的索引发布为完整版本。
+- 契约选择：分类责任放在产生事实的钉钉导出端，新报告用 `excludedDocuments` 明确声明范围排除，原 `failedDocuments` 只表达真实覆盖失败。RAG 不根据文件扩展名二次猜测，也不重写旧报告，因此只有新版导出结果能够改变闸门判断。
+- 数据对象：新增 `RagSourceExclusion`，保存 workspace key/name、UUID、文档名、相对来源路径、原因码和扩展名。`RagSnapshotScanResult` 从三组列表扩为 `documents/sourceExclusions/coverageFailures/issues` 四组；所有列表仍防御性复制并确定性排序。`RagIndexBuildReport` 新增 `sourceExclusions` 计数，使成功报告能说明有多少源对象被有意排除。
+- 读取与兼容：`RagSnapshotReader` 分别解析报告中的 `excludedDocuments` 和 `failedDocuments`，对字段类型、条目对象和 `sourcePath` 数组沿用严格校验；任一坏报告仍形成 `INVALID_EXPORT_REPORT` issue。旧报告缺少 `excludedDocuments` 合法兼容为空，原 20 条失败不会被偷偷重分类。
+- pipeline 行为：`sourceExclusions > 0` 是可接受的完整输入状态，日志和成功报告会记录数量；`coverageFailures > 0` 仍返回 `RAG_INDEX_PIPELINE_INCOMPLETE`，不调用 tokenizer、Embedding 或发布器，旧 `CURRENT` 保持不变。扫描 issue、漏切文档、切块诊断和向量失败的原有严格规则没有放松。
+- 自动化证据：Task 15 相关 49 个测试全部通过，覆盖新版/旧版报告、分类字段、排序与不可变性、正常排除通过、普通失败阻断，以及导出端不能把无策略依据的文档伪装成 `EXCLUDED`。Java 21、Maven 3.8.6、768 MiB 测试堆和串行 GC 下完整 `mvn clean test` 共 338 个测试，319 通过、19 个条件 smoke 跳过、0 失败、0 错误。
+- 真实快照证据：只读 smoke 得到 `documents=459`、`sourceExclusions=0`、`coverageFailures=20`、`issues=0`。这是旧磁盘报告的预期兼容结果；本 Task 没有调用真实钉钉、重新同步、生成全量 Embedding 或写正式 Lucene 索引。
+- 人工验收：用新版代码重新同步相同知识库后，先检查 `_export-report.json`：预计 19 条非文本对象进入 `excludedDocuments`，`.xlsx` 不得进入排除列表。再运行快照 smoke，预计 `sourceExclusions=19`；若 `.xlsx` 仍失败，则 `coverageFailures=1` 且 pipeline 继续拒绝。只有该真实失败修复为 0 后才运行真实构建，并核对 `RagIndexBuildReport.sourceExclusions()` 与报告一致。
+- 兼容性与边界：没有新依赖、配置、数据库迁移、索引 schema 或 HTTP 接口。文档交付模块仍只打包 `SUCCESS/SKIPPED`，所以 `EXCLUDED` 不会进入 ZIP，也不会进入其旧失败清单；本 Task 没有扩大到交付契约。以后支持新的顶层对象类型时，必须先在导出端实现并发布新快照，不能只放松 RAG 闸门。

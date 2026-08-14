@@ -74,8 +74,10 @@ public final class RagIndexBuildPipeline {
         try {
             Timed<RagSnapshotScanResult> scan = measure(() -> snapshotReader.scan(normalizedRoot));
             requireCompleteSnapshot(scan.value());
-            log.info("RAG index build scanned {} source documents from {}",
-                    scan.value().documents().size(), normalizedRoot);
+            log.info("RAG index build scanned {} source documents and accepted {} "
+                            + "explicit exclusions from {}",
+                    scan.value().documents().size(), scan.value().sourceExclusions().size(),
+                    normalizedRoot);
 
             stage = "CANONICALIZATION";
             Timed<RagCanonicalizationResult> canonicalization = measure(
@@ -105,6 +107,7 @@ public final class RagIndexBuildPipeline {
             RagIndexBuildReport report = new RagIndexBuildReport(
                     normalizedRoot,
                     scan.value().documents().size(),
+                    scan.value().sourceExclusions().size(),
                     scan.value().coverageFailures().size(),
                     scan.value().issues().size(),
                     canonicalization.value().canonicalDocuments(),

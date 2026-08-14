@@ -6,6 +6,7 @@ import java.util.Objects;
 public record RagIndexBuildReport(
         Path exportedRoot,
         int sourceDocuments,
+        int sourceExclusions,
         int sourceCoverageFailures,
         int snapshotIssues,
         int canonicalDocuments,
@@ -31,7 +32,7 @@ public record RagIndexBuildReport(
         Objects.requireNonNull(timings, "timings must not be null");
         if (sourceDocuments <= 0 || canonicalDocuments <= 0 || sections <= 0
                 || blocks <= 0 || chunks <= 0 || embeddings <= 0
-                || sourceCoverageFailures < 0 || snapshotIssues < 0
+                || sourceExclusions < 0 || sourceCoverageFailures < 0 || snapshotIssues < 0
                 || duplicateOccurrences < 0 || oversizedBlocks < 0 || splitFailures < 0
                 || attemptedEmbeddingBatches <= 0 || successfulEmbeddingBatches <= 0
                 || promptTokenCount < 0) {

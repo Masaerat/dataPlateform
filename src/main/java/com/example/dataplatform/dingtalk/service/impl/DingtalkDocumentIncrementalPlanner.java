@@ -5,6 +5,7 @@ import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStat
 import com.example.dataplatform.dingtalk.domain.internal.CollectedDingtalkDocument;
 import com.example.dataplatform.dingtalk.domain.internal.DingtalkDocumentExportPlan;
 import com.example.dataplatform.dingtalk.mapper.DingtalkDocumentSyncStateMapper;
+import com.example.dataplatform.dingtalk.policy.DingtalkDocumentScopePolicy;
 import com.example.dataplatform.dingtalk.service.cache.DocumentCacheValidator;
 import org.springframework.stereotype.Service;
 
@@ -21,6 +22,7 @@ import java.util.Objects;
 public class DingtalkDocumentIncrementalPlanner {
     private final DingtalkDocumentSyncStateMapper syncStateMapper;
     private final DocumentCacheValidator cacheValidator;
+    private final DingtalkDocumentScopePolicy scopePolicy = new DingtalkDocumentScopePolicy();
 
     /**
      * 创建 DingtalkDocumentIncrementalPlanner 实例并注入所需依赖。
@@ -48,6 +50,10 @@ public class DingtalkDocumentIncrementalPlanner {
     private DingtalkDocumentExportPlan planFor(String workspaceName,
                                                Path cacheRoot,
                                                CollectedDingtalkDocument document) {
+        if (scopePolicy.excludedExtension(document.name()).isPresent()) {
+            return new DingtalkDocumentExportPlan(
+                    document, DingtalkExportDocumentStatus.EXCLUDED);
+        }
         DingtalkDocumentSyncState state = syncStateMapper.findByWorkspaceAndDentryUuid(workspaceName, document.dentryUuid());
         if (state == null) {
             return new DingtalkDocumentExportPlan(document, DingtalkExportDocumentStatus.PENDING);

@@ -21,5 +21,6 @@ class DingtalkExportStatusTests {
         assertThat(DingtalkExportDocumentStatus.valueOf("SUCCESS")).isEqualTo(DingtalkExportDocumentStatus.SUCCESS);
         assertThat(DingtalkExportDocumentStatus.valueOf("FAILED")).isEqualTo(DingtalkExportDocumentStatus.FAILED);
         assertThat(DingtalkExportDocumentStatus.valueOf("SKIPPED")).isEqualTo(DingtalkExportDocumentStatus.SKIPPED);
+        assertThat(DingtalkExportDocumentStatus.valueOf("EXCLUDED")).isEqualTo(DingtalkExportDocumentStatus.EXCLUDED);
     }
 }

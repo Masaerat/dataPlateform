@@ -18,6 +18,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -52,6 +53,21 @@ class DingtalkDocumentIncrementalPlannerTests {
                         "doc-updated:" + DingtalkExportDocumentStatus.PENDING,
                         "doc-unchanged:" + DingtalkExportDocumentStatus.SKIPPED
                 );
+    }
+
+    @Test
+    void excludesUnsupportedTypeBeforeReadingSyncState() {
+        CollectedDingtalkDocument document = new CollectedDingtalkDocument(
+                "doc-table", "Rules.ABLE", List.of("folder", "Rules.ABLE"),
+                LocalDateTime.parse("2026-07-29T12:00:00"), "v1");
+
+        assertThat(planner().createPlan("workspace", tempDir, List.of(document)))
+                .singleElement()
+                .satisfies(item -> {
+                    assertThat(item.status()).isEqualTo(DingtalkExportDocumentStatus.EXCLUDED);
+                    assertThat(item.localPath()).isNull();
+                });
+        verifyNoInteractions(syncStateMapper);
     }
 
     @Test

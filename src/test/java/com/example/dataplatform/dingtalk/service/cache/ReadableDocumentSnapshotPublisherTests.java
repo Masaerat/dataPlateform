@@ -29,7 +29,7 @@ class ReadableDocumentSnapshotPublisherTests {
             objectMapper, new DocumentCacheValidator(objectMapper));
 
     @Test
-    void publishesRootHierarchyIncludingSkippedAndReportsFailures() throws Exception {
+    void publishesUsableDocumentsAndSeparatesExclusionsFromFailures() throws Exception {
         Path output = tempDir.resolve("output");
         DingtalkExportDocument success = cachedDocument(output, "doc-1", "Guide",
                 List.of("Engineering", "Guide"), DingtalkExportDocumentStatus.SUCCESS, "guide content");
@@ -38,22 +38,31 @@ class ReadableDocumentSnapshotPublisherTests {
         DingtalkExportDocument failed = document("doc-3", "Broken",
                 List.of("Engineering", "Broken"), DingtalkExportDocumentStatus.FAILED, null);
         failed.setErrorCode("DINGTALK_EXPORT_DOWNLOAD_FAILED");
+        DingtalkExportDocument excluded = document("doc-4", "Rules.ABLE",
+                List.of("Engineering", "Rules.ABLE"),
+                DingtalkExportDocumentStatus.EXCLUDED, null);
         Path stale = output.resolve("exported/Workspace/stale.txt");
         Files.createDirectories(stale.getParent());
         Files.writeString(stale, "stale");
 
         Path target = publisher.publish(job(output, "exp-root", "Workspace", List.of()),
-                List.of(success, skipped, failed));
+                List.of(success, skipped, failed, excluded));
 
         assertThat(target).isEqualTo(output.resolve("exported/Workspace").toAbsolutePath().normalize());
         assertThat(target.resolve("Engineering/Guide/README.md")).hasContent("guide content");
         assertThat(target.resolve("Operations/Checklist/README.md")).hasContent("checklist content");
         assertThat(target.resolve("Engineering/Broken")).doesNotExist();
+        assertThat(target.resolve("Engineering/Rules.ABLE")).doesNotExist();
         assertThat(stale).doesNotExist();
         assertThat(Path.of(success.getLocalPath()).resolve("README.md")).hasContent("guide content");
 
         JsonNode report = objectMapper.readTree(target.resolve("_export-report.json").toFile());
         assertThat(report.path("publishedDocuments").asInt()).isEqualTo(2);
+        assertThat(report.path("excludedDocuments")).hasSize(1);
+        assertThat(report.path("excludedDocuments").get(0).path("reasonCode").asText())
+                .isEqualTo("UNSUPPORTED_TOP_LEVEL_EXTENSION");
+        assertThat(report.path("excludedDocuments").get(0).path("extension").asText())
+                .isEqualTo(".able");
         assertThat(report.path("failedDocuments")).hasSize(1);
         assertThat(report.path("failedDocuments").get(0).path("errorCode").asText())
                 .isEqualTo("DINGTALK_EXPORT_DOWNLOAD_FAILED");
@@ -84,6 +93,20 @@ class ReadableDocumentSnapshotPublisherTests {
         assertThat(staleInScope).doesNotExist();
         assertThat(sibling).hasContent("sibling");
         assertThat(otherWorkspace).hasContent("other workspace");
+    }
+
+    @Test
+    void rejectsExcludedStatusWithoutARecognizedScopeRule() throws Exception {
+        Path output = tempDir.resolve("output");
+        DingtalkExportDocument excluded = document("doc-ordinary", "Guide.adoc",
+                List.of("Guide.adoc"), DingtalkExportDocumentStatus.EXCLUDED, null);
+
+        assertThatThrownBy(() -> publisher.publish(
+                job(output, "exp-invalid-exclusion", "Workspace", List.of()),
+                List.of(excluded)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("no supported exclusion rule");
+        assertThat(output.resolve("exported/Workspace")).doesNotExist();
     }
 
     @Test

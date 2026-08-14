@@ -7,6 +7,7 @@ import com.example.dataplatform.rag.domain.internal.RagSnapshotIssue;
 import com.example.dataplatform.rag.domain.internal.RagSnapshotScanResult;
 import com.example.dataplatform.rag.domain.internal.RagSourceCoverageFailure;
 import com.example.dataplatform.rag.domain.internal.RagSourceDocument;
+import com.example.dataplatform.rag.domain.internal.RagSourceExclusion;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -51,6 +52,7 @@ public final class RagSnapshotReader {
     public RagSnapshotScanResult scan(Path exportedRoot) {
         Path root = validateRoot(exportedRoot);
         List<RagSourceDocument> documents = new ArrayList<>();
+        List<RagSourceExclusion> exclusions = new ArrayList<>();
         List<RagSourceCoverageFailure> failures = new ArrayList<>();
         List<RagSnapshotIssue> issues = new ArrayList<>();
         int occurrenceCount = 0;
@@ -69,6 +71,7 @@ public final class RagSnapshotReader {
             issues.addAll(discovery.issues());
             WorkspaceReports reports = readReports(discovery, workspaceDirectory);
             issues.addAll(reports.issues());
+            exclusions.addAll(reports.exclusions());
             failures.addAll(reports.failures());
             documents.addAll(readDocuments(discovery, workspaceDirectory, reports.workspaceName(), issues));
         }
@@ -76,6 +79,11 @@ public final class RagSnapshotReader {
         documents.sort(Comparator.comparing(RagSourceDocument::workspaceKey)
                 .thenComparing(RagSourceDocument::relativePath)
                 .thenComparing(RagSourceDocument::dentryUuid));
+        exclusions.sort(Comparator.comparing(RagSourceExclusion::workspaceKey)
+                .thenComparing(RagSourceExclusion::relativePath,
+                        Comparator.nullsFirst(String::compareTo))
+                .thenComparing(RagSourceExclusion::dentryUuid,
+                        Comparator.nullsFirst(String::compareTo)));
         failures.sort(Comparator.comparing(RagSourceCoverageFailure::workspaceKey)
                 .thenComparing(RagSourceCoverageFailure::relativePath, Comparator.nullsFirst(String::compareTo))
                 .thenComparing(RagSourceCoverageFailure::dentryUuid, Comparator.nullsFirst(String::compareTo)));
@@ -83,7 +91,7 @@ public final class RagSnapshotReader {
                 .thenComparing(RagSnapshotIssue::relativePath)
                 .thenComparing(issue -> issue.code().name())
                 .thenComparing(RagSnapshotIssue::message));
-        return new RagSnapshotScanResult(documents, failures, issues);
+        return new RagSnapshotScanResult(documents, exclusions, failures, issues);
     }
 
     private Path validateRoot(Path exportedRoot) {
@@ -189,6 +197,7 @@ public final class RagSnapshotReader {
 
     private WorkspaceReports readReports(WorkspaceDiscovery discovery, Path workspaceDirectory) {
         String workspaceName = discovery.workspaceKey();
+        List<RagSourceExclusion> exclusions = new ArrayList<>();
         List<RagSourceCoverageFailure> failures = new ArrayList<>();
         List<RagSnapshotIssue> issues = new ArrayList<>();
         boolean workspaceNameFromRootReport = false;
@@ -205,6 +214,26 @@ public final class RagSnapshotReader {
                     workspaceName = reportWorkspaceName;
                     workspaceNameFromRootReport = rootReport;
                 }
+                JsonNode excludedDocuments = report.path("excludedDocuments");
+                if (!excludedDocuments.isMissingNode() && !excludedDocuments.isArray()) {
+                    throw new IOException("excludedDocuments must be an array");
+                }
+                List<RagSourceExclusion> reportExclusions = new ArrayList<>();
+                for (JsonNode exclusion : excludedDocuments) {
+                    if (!exclusion.isObject()) {
+                        throw new IOException("excludedDocuments entries must be JSON objects");
+                    }
+                    reportExclusions.add(new RagSourceExclusion(
+                            discovery.workspaceKey(),
+                            reportWorkspaceName == null ? workspaceName : reportWorkspaceName,
+                            textOrNull(exclusion.path("dentryUuid")),
+                            textOrNull(exclusion.path("docName")),
+                            readSourcePath(exclusion.path("sourcePath"), "excludedDocuments"),
+                            textOrNull(exclusion.path("reasonCode")),
+                            textOrNull(exclusion.path("extension"))
+                    ));
+                }
+
                 JsonNode failedDocuments = report.path("failedDocuments");
                 if (!failedDocuments.isMissingNode() && !failedDocuments.isArray()) {
                     throw new IOException("failedDocuments must be an array");
@@ -219,17 +248,18 @@ public final class RagSnapshotReader {
                             reportWorkspaceName == null ? workspaceName : reportWorkspaceName,
                             textOrNull(failure.path("dentryUuid")),
                             textOrNull(failure.path("docName")),
-                            readSourcePath(failure.path("sourcePath")),
+                            readSourcePath(failure.path("sourcePath"), "failedDocuments"),
                             textOrNull(failure.path("errorCode"))
                     ));
                 }
+                exclusions.addAll(reportExclusions);
                 failures.addAll(reportFailures);
             } catch (IOException | RuntimeException exception) {
                 issues.add(issue(RagSnapshotIssueCode.INVALID_EXPORT_REPORT, discovery.workspaceKey(),
                         relativeReportPath, "Failed to read export report: " + safeMessage(exception)));
             }
         }
-        return new WorkspaceReports(workspaceName, failures, issues);
+        return new WorkspaceReports(workspaceName, exclusions, failures, issues);
     }
 
     private List<RagSourceDocument> readDocuments(WorkspaceDiscovery discovery,
@@ -352,17 +382,18 @@ public final class RagSnapshotReader {
         return value;
     }
 
-    private String readSourcePath(JsonNode sourcePath) throws IOException {
+    private String readSourcePath(JsonNode sourcePath, String reportField) throws IOException {
         if (sourcePath.isMissingNode() || sourcePath.isNull()) {
             return null;
         }
         if (!sourcePath.isArray()) {
-            throw new IOException("failedDocuments.sourcePath must be an array");
+            throw new IOException(reportField + ".sourcePath must be an array");
         }
         List<String> segments = new ArrayList<>();
         for (JsonNode segment : sourcePath) {
             if (!segment.isTextual() || segment.asText().isBlank()) {
-                throw new IOException("failedDocuments.sourcePath must contain non-blank strings");
+                throw new IOException(
+                        reportField + ".sourcePath must contain non-blank strings");
             }
             segments.add(segment.asText());
         }
@@ -422,6 +453,7 @@ public final class RagSnapshotReader {
 
     private record WorkspaceReports(
             String workspaceName,
+            List<RagSourceExclusion> exclusions,
             List<RagSourceCoverageFailure> failures,
             List<RagSnapshotIssue> issues
     ) {

@@ -50,7 +50,8 @@ public class DingtalkExportProgressService {
         job.setExportedDocs(success);
         job.setFailedDocs(failed);
         job.setTotalDocs(pending + running + success + failed
-                + counts.getOrDefault(DingtalkExportDocumentStatus.SKIPPED, 0));
+                + counts.getOrDefault(DingtalkExportDocumentStatus.SKIPPED, 0)
+                + counts.getOrDefault(DingtalkExportDocumentStatus.EXCLUDED, 0));
         job.setUpdatedAt(LocalDateTime.now());
         jobMapper.updateStatusAndCounts(job);
     }

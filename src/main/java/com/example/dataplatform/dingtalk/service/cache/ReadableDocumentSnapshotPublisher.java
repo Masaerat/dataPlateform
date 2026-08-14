@@ -6,6 +6,7 @@ import com.example.dataplatform.common.util.SafePathUtil;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportDocument;
 import com.example.dataplatform.dingtalk.domain.entity.DingtalkExportJob;
 import com.example.dataplatform.dingtalk.domain.enums.DingtalkExportDocumentStatus;
+import com.example.dataplatform.dingtalk.policy.DingtalkDocumentScopePolicy;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,6 +43,7 @@ public class ReadableDocumentSnapshotPublisher {
 
     private final ObjectMapper objectMapper;
     private final DocumentCacheValidator cacheValidator;
+    private final DingtalkDocumentScopePolicy scopePolicy = new DingtalkDocumentScopePolicy();
 
     public ReadableDocumentSnapshotPublisher(ObjectMapper objectMapper,
                                              DocumentCacheValidator cacheValidator) {
@@ -95,9 +97,10 @@ public class ReadableDocumentSnapshotPublisher {
                 createSafeDirectoryChain(outputRoot, stagedScope);
 
                 List<Map<String, Object>> collisions = new ArrayList<>();
+                List<Map<String, Object>> exclusions = exclusionReport(documents);
                 List<Map<String, Object>> failures = failureReport(documents);
                 buildSnapshot(documents, scopePath, cacheRoot, stagedScope, collisions);
-                writeReport(stagedScope, job, documents, failures, collisions);
+                writeReport(stagedScope, job, documents, exclusions, failures, collisions);
 
                 createSafeDirectoryChain(outputRoot, exportedRoot);
                 Path targetParent = target.getParent();
@@ -215,6 +218,7 @@ public class ReadableDocumentSnapshotPublisher {
     private void writeReport(Path stagedScope,
                              DingtalkExportJob job,
                              List<DingtalkExportDocument> documents,
+                             List<Map<String, Object>> exclusions,
                              List<Map<String, Object>> failures,
                              List<Map<String, Object>> collisions) throws IOException {
         Map<String, Object> report = new LinkedHashMap<>();
@@ -225,10 +229,33 @@ public class ReadableDocumentSnapshotPublisher {
         report.put("publishedAt", LocalDateTime.now().toString());
         report.put("totalDocuments", documents.size());
         report.put("publishedDocuments", documents.stream().filter(this::isUsable).count());
+        report.put("excludedDocuments", exclusions);
         report.put("failedDocuments", failures);
         report.put("pathCollisions", collisions);
         objectMapper.writerWithDefaultPrettyPrinter()
                 .writeValue(stagedScope.resolve("_export-report.json").toFile(), report);
+    }
+
+    private List<Map<String, Object>> exclusionReport(List<DingtalkExportDocument> documents) {
+        return documents.stream()
+                .filter(document -> document.getStatus() == DingtalkExportDocumentStatus.EXCLUDED)
+                .sorted(Comparator.comparing(document -> nullSafe(document.getDentryUuid())))
+                .map(document -> {
+                    String extension = scopePolicy.excludedExtension(document.getDocName())
+                            .orElseThrow(() -> invalidPath(
+                                    "Excluded document has no supported exclusion rule: "
+                                            + document.getDentryUuid()));
+                    Map<String, Object> exclusion = new LinkedHashMap<>();
+                    exclusion.put("dentryUuid", document.getDentryUuid());
+                    exclusion.put("docName", document.getDocName());
+                    exclusion.put("sourcePath", parsePath(
+                            document.getSourcePathJson(), "document source path"));
+                    exclusion.put("reasonCode",
+                            DingtalkDocumentScopePolicy.UNSUPPORTED_TOP_LEVEL_EXTENSION);
+                    exclusion.put("extension", extension);
+                    return exclusion;
+                })
+                .toList();
     }
 
     private List<Map<String, Object>> failureReport(List<DingtalkExportDocument> documents) {

@@ -51,6 +51,7 @@ class RagIndexBuildPipelineTests {
         String markdown = "# Database recovery\n\nRestore the latest backup before replaying logs.\n";
         writeDocument(exported, "workspace-a", "database", "uuid-a", "Database", markdown);
         writeDocument(exported, "workspace-b", "database-copy", "uuid-b", "Database copy", markdown);
+        writeExclusion(exported.resolve("workspace-a"));
         RecordingEmbeddingClient client = new RecordingEmbeddingClient(false);
         RagLuceneIndexPublisher publisher = publisher();
 
@@ -58,6 +59,7 @@ class RagIndexBuildPipelineTests {
 
         assertThat(report.exportedRoot()).isEqualTo(exported.toAbsolutePath().normalize());
         assertThat(report.sourceDocuments()).isEqualTo(2);
+        assertThat(report.sourceExclusions()).isOne();
         assertThat(report.canonicalDocuments()).isOne();
         assertThat(report.duplicateOccurrences()).isOne();
         assertThat(report.sourceCoverageFailures()).isZero();
@@ -230,6 +232,20 @@ class RagIndexBuildPipelineTests {
                         "sourcePath", List.of("Missing"),
                         "errorCode", "EXPORT_FAILED"
                 ))
+        ));
+    }
+
+    private void writeExclusion(Path workspace) throws Exception {
+        objectMapper.writeValue(workspace.resolve("_export-report.json").toFile(), Map.of(
+                "workspaceName", "Workspace",
+                "excludedDocuments", List.of(Map.of(
+                        "dentryUuid", "uuid-excluded",
+                        "docName", "Table.able",
+                        "sourcePath", List.of("Table.able"),
+                        "reasonCode", "UNSUPPORTED_TOP_LEVEL_EXTENSION",
+                        "extension", ".able"
+                )),
+                "failedDocuments", List.of()
         ));
     }
 

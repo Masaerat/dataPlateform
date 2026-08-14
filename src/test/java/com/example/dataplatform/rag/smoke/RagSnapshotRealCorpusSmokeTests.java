@@ -17,8 +17,10 @@ class RagSnapshotRealCorpusSmokeTests {
         Path root = Path.of(System.getProperty("rag.snapshot.root")).toAbsolutePath().normalize();
         RagSnapshotScanResult result = new RagSnapshotReader(new ObjectMapper()).scan(root);
 
-        System.out.printf("RAG snapshot smoke: documents=%d, coverageFailures=%d, issues=%d%n",
-                result.documents().size(), result.coverageFailures().size(), result.issues().size());
+        System.out.printf("RAG snapshot smoke: documents=%d, exclusions=%d, "
+                        + "coverageFailures=%d, issues=%d%n",
+                result.documents().size(), result.sourceExclusions().size(),
+                result.coverageFailures().size(), result.issues().size());
 
         assertThat(result.documents()).isNotEmpty();
         assertThat(result.documents()).allSatisfy(document -> {
