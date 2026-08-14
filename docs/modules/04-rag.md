@@ -16,13 +16,14 @@
   -> rag.component 超长结构类型化拆分（Task 7 已验收）
   -> rag.component Embedding 顺序批处理（Task 8 已验收）
   -> rag.index Lucene 文本/向量全量索引与原子发布（Task 9 已验收）
-  -> rag.retrieval 混合召回（未实现）
+  -> rag.retrieval SmartCN/BM25 文本召回（Task 10 已验收）
+  -> rag.retrieval 向量召回与混合融合（未实现）
   -> rag.rerank 精排（未实现）
   -> rag.answer 上下文组装与回答（未实现）
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本。本地或线上模型的 HTTP 差异留在模型适配器中，索引发布不依赖 Ollama 协议。当前已能落盘索引，但没有查询方法或 Controller，不能据此认为混合召回和回答已经实现。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本，Task 10 由 `RagBm25Retriever` 从 current 版本做知识库过滤的文本召回。本地或线上模型的 HTTP 差异留在模型适配器中，BM25 不调用 Ollama。当前没有向量查询、融合、Controller 或回答，不能把文本命中理解成完整 RAG 已完成。
 
 ## 2. 当前范围
 
@@ -73,7 +74,7 @@ Task 5 提供与当前模型一致的本地 token 计数边界：
 - DJL 加载参数显式设置 `truncation=false` 和 `modelMaxLength=8192`。这不是让超长输入合法，而是确保计数器能先得到真实完整长度，再由调用方根据 `exceedsContext()` 决定拆分；不会在 512 或 8192 处静默截断。
 - Task 5 只造“尺子”，不决定检索块应为多少 token、如何 overlap、标题是否重复注入或超长表格怎样拆分。这些属于后续最终切块 Task。
 
-Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。Task 8 只批量生成合法 chunk 的向量并保留上游诊断；其补充加固只为“单个表格数据行仍超限”增加安全单元格拆分。Task 9 只负责 Lucene 全量落盘和版本发布。当前仍不负责进一步清洗、普通段落/HTML/引用的内部拆分、模糊或语义去重、Embedding 重试/并发、增量索引、旧版本清理、检索、RRF、精排、回答、评测、数据库状态、Controller、权限、OCR、图片理解和多模态。Task 4/5/9 使用 Spring 条件配置装配底层组件；Task 6/7/8 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
+Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。Task 8 只批量生成合法 chunk 的向量并保留上游诊断；其补充加固只为“单个表格数据行仍超限”增加安全单元格拆分。Task 9 只负责 Lucene 全量落盘和版本发布，Task 10 只负责 BM25 文本召回。当前仍不负责进一步清洗、模糊/语义去重、Embedding 重试/并发、增量索引、旧版本清理、向量查询、RRF、精排、回答、评测、数据库状态、Controller、权限、OCR、图片理解和多模态。Task 4/5/9 使用 Spring 条件配置装配底层组件；Task 6/7/8/10 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -270,6 +271,21 @@ rag:
 ```
 
 默认关闭意味着应用启动不会创建发布器，也不会创建目录。部署时用环境变量设置开关和根目录，不需要修改 Java；相对默认值以应用工作目录为基准。不要把索引目录放进 `exported`，也不要让两个独立应用实例同时把它当作可共享的分布式索引。
+
+### 4.12 Task 10 的 BM25 检索对象
+
+Task 10 的方法位于 `rag/retrieval`，纯输入输出对象位于 `rag/domain/internal`：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagBm25Retriever` | 解析 `CURRENT`，校验 manifest 和文档数，用 SmartCN 分析查询并执行 BM25 + workspace filter，最后恢复完整存储元数据 |
+| `RagTextSearchRequest` | 保存查询文本、一个或多个 `workspaceKey` 和 `topK`；统一去除首尾空白、稳定去重知识库并限制输入容量 |
+| `RagTextSearchHit` | 保存连续 rank、BM25 score、chunk/document/section/offset/token、原始 Markdown、内容哈希、标题路径和全部来源 |
+| `RagTextSearchResult` | 保存本次实际使用的不可变索引版本、规范请求、按分数排序的命中列表和总耗时 |
+
+请求限制为查询文本 1–4,096 个字符、1–100 个知识库键、`topK` 1–100。重复知识库键按首次出现稳定去重。这里的 `workspaceKeys` 是调用方明确选择的检索范围，使多知识库查询不会默认扫描所有数据；它不是身份认证或 ACL，不能据此声称权限已实现。
+
+Task 10 没有新增 query-parser 依赖。`QueryBuilder` 来自现有 `lucene-core`，会把普通自然语言交给 SmartCN；标点不会被当成 `AND`、字段名或通配符等查询语法。多个分析词以 SHOULD 参与 BM25，命中越多且词越稀有通常得分越高。`TermInSetQuery(workspace_key, ...)` 作为 FILTER，只决定候选是否属于指定知识库，不改变 BM25 分数。
 
 ## 5. 代码入口与执行顺序
 
@@ -470,6 +486,35 @@ Path currentIndex = ragLuceneIndexPublisher.currentIndexDirectory();
 
 调用方不能猜最新目录名，应读取发布器的 `currentIndexDirectory()`；它会验证 `CURRENT` 格式、目录边界、存在性和符号链接安全。Task 9 没有自动监听 exported，也没有把 Task 1–8 串成定时任务，调用编排仍属于后续集成 Task。
 
+Task 10 的直接调用方式是：
+
+```java
+RagBm25Retriever retriever = new RagBm25Retriever(
+        ragLuceneIndexPublisher,
+        objectMapper
+);
+RagTextSearchResult result = retriever.search(
+        new RagTextSearchRequest(
+                "白盒测试",
+                List.of("软件部_AI应用"),
+                10
+        )
+);
+```
+
+一次 BM25 查询按以下顺序执行：
+
+1. `RagTextSearchRequest` 去除查询与知识库键的首尾空白、稳定去重 workspace，并在访问磁盘前拒绝空查询、空 workspace、超长输入和非法 `topK`。
+2. `RagBm25Retriever` 调用发布器的 `currentIndexDirectory()`。没有 `CURRENT` 返回 `RAG_RETRIEVAL_INDEX_UNAVAILABLE`；指针格式、目标目录或安全检查失败转换为 `RAG_RETRIEVAL_INDEX_INVALID`。
+3. 只读取 current 版本目录内非符号链接的 `manifest.json`，反序列化后核对 manifest 的 `versionId` 必须等于目录名。
+4. 打开 `FSDirectory` 与 `DirectoryReader`，核对 reader 文档数等于 manifest 的 chunk 数。本次方法返回前 reader 始终保持打开，因此 `CURRENT` 同时切换不会让同一次查询跨两个版本。
+5. 使用 `SmartChineseAnalyzer` 和 `QueryBuilder` 分析普通自然语言；如果输入只有标点、分析后没有词项，直接返回同一版本的空结果。
+6. 文本查询作为 MUST，`workspace_key` 的 `TermInSetQuery` 作为 FILTER，`IndexSearcher` 显式使用 `BM25Similarity` 并只取 `topK`。
+7. 按 Lucene score 顺序读取存储字段；Jackson 恢复标题路径、主来源和全部来源，数值字段恢复 chunk/section/offset/token。缺字段、坏 JSON 或来源契约不一致视为索引无效，不返回半条命中。
+8. 返回结果后 analyzer、reader 和 directory 自动关闭。下一次调用重新读取 `CURRENT`，所以 Task 9 发布新版本后无需重启检索器。
+
+当前每次查询都重新打开 reader，这让版本生命周期简单且不会持有旧目录句柄，适合尚无 Controller/并发 SLA 的 MVP。未来若有明确高并发指标，可在独立 Task 中设计基于版本 ID 的 reader 缓存、引用计数和关闭策略，不能只把 reader 变成长生命周期成员而忽略 current 切换。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
@@ -492,6 +537,13 @@ Token 计数有两层失败：
 - `RAG_INDEX_BUILD_FAILED`：Lucene 写入、manifest 序列化或重开验证失败；staging 不会成为 current。
 - `RAG_INDEX_PUBLISH_FAILED`：版本已存在、文件锁/指针读取失败、文件系统不支持原子移动或 `CURRENT` 不安全；旧 current 仍是唯一有效版本。
 
+BM25 召回有四层失败：
+
+- `RAG_RETRIEVAL_INPUT_INVALID`：请求为空、查询为空或超过 4,096 字符、workspace 范围为空/超限/含空值，或 `topK` 不在 1–100。
+- `RAG_RETRIEVAL_INDEX_UNAVAILABLE`：索引功能尚未发布任何 `CURRENT`。这是明确的未就绪状态，不回退扫描 exported。
+- `RAG_RETRIEVAL_INDEX_INVALID`：current 指针、版本目录、manifest、文档计数或存储元数据损坏。返回该错误而不是跳过坏 hit，避免不完整结果看起来成功。
+- `RAG_RETRIEVAL_FAILED`：索引边界合法，但查询构造或运行发生未预期运行错误。当前没有自动重试，调用方应保留错误码和安全消息定位。
+
 当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描、全量内存规范化和 AST 结构解析，没有文件时间戳缓存、数据库增量状态或流式分批处理。结构结果会同时引用规范文档并保存章节/块原文，峰值内存随正文和 AST 节点数量增长。用户当前每个知识库约 300 到 1,000 篇文档，真实 378 篇规范文档已验证；若未来规模明显增长，再根据生产内存基线设计分批或增量处理。
 
 本机 `bge-m3` 是约 566.70M 参数的 BERT Embedding 模型，Ollama 中为 F16、约 1.2 GiB，模型上下文为 8192 token，输出固定为 1024 维。Task 4 每次最多接收配置的 8 条文本，但它不负责把长文切到 8192 token 以内，也不自动拆成多批。未来更换模型或 provider 时，只要模型名称、向量算法或维数变化，就必须重建全部向量索引；不同模型生成的向量不能混在同一索引中比较。
@@ -505,6 +557,8 @@ Task 5 的官方 `tokenizer.json` 为 17,098,108 字节，固定 SHA-256 为 `21
 Task 6/7 会为候选组合反复调用 tokenizer，以正确性和可调试性优先。Task 7 验收时，真实 378 篇规范文档生成 3,663 个 chunk，并留下 1 个约 1,500-token 的超长表格数据行。Task 8 补充把该行安全拆为 4 个 `TABLE_CELL_SAFE_BOUNDARIES` 片段；当前共 3,667 个 chunk，P50=136、P95=582、最大 768 token，137 个结构片段的策略为表格行 75、表格单元格 4、代码 52、列表 6，真实语料的 oversized 与 split failure 均为 0。新语料若缺少安全边界或标记不完整，仍会明确失败，不会硬切。
 
 Task 9 首版每次全量重建：不修改 current 版本，不在旧索引上逐条 update，也不清理历史版本。真实 3,667 个 chunk、3,667 个 1024 维向量在本机临时目录最后一次约 3.53 秒完成 Lucene 构建、重开验证和发布；这次测试使用确定性假向量隔离索引成本，不代表 Ollama 生成全量向量的耗时，也不是生产磁盘 SLA。Lucene 在未启用 `jdk.incubator.vector` 时仍正确工作，只会提示向量运算可进一步优化；是否加入 JVM 参数应在部署性能基线后决定。
+
+Task 10 真实语料对“白盒测试”的 top 10 查询约 98 ms，包含打开 reader、验证 manifest、执行 BM25、读取与反序列化命中元数据的完整方法耗时。该数字来自本机临时索引的一次运行，不是并发或生产 SLA；没有测 QPS、P95/P99、多个调用线程、冷磁盘和杀毒软件影响。BM25 只依赖词项共同出现，同义词或语义相关但没有相同词的内容可能漏召回，这正是后续向量召回的职责，不应通过偷偷改变 Task 10 分数来掩盖。
 
 ## 7. 自动化与人工验证
 
@@ -620,6 +674,23 @@ $env:MAVEN_OPTS='-Xms64m -Xmx768m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorC
 第一条预期 8/8 通过；它只写 JUnit 临时目录，并验证第二版本原子切换、旧版本保留，以及不完整、错位或有上游诊断的输入不会创建新根目录。第二条不要求 Ollama 或联网，预期打印 `documents=378, sources=459, chunks=3667, vectors=3667, dimensions=1024`；测试构造与真实 chunk 一一对应的确定性假向量，只验 Task 9 的持久化与发布，不假装验证模型语义质量。JUnit 会清理临时索引。
 
 部署目录的人工检查应使用一个专用测试目录，避免覆盖将来正式索引：先设置 `RAG_INDEX_ENABLED=true` 与 `RAG_INDEX_ROOT_DIRECTORY=<测试目录>`，通过调用代码执行一次完整 publish；随后检查 `CURRENT` 只含一个 `idx_*`，该目录位于 `versions`，`manifest.json` 数量和模型正确，`.staging` 为空。故意传入 `completed=false` 的结果时 `CURRENT` 必须不变。失败时收集四项：异常错误码与安全消息、`CURRENT` 内容、`versions`/`.staging` 目录清单、目标磁盘是否支持原子移动。测试目录确认无用后可整体删除；不要删除仍被 `CURRENT` 指向的正式版本。
+
+Task 10 的规则与真实语料人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+$env:MAVEN_OPTS='-Xms64m -Xmx768m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:CICompilerCount=2'
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' -q `
+  '-Dtest=RagBm25RetrieverTests' test
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' -q `
+  '-Dtest=RagBm25RealCorpusSmokeTests' `
+  '-Drag.snapshot.root=C:\Users\Administrator\Desktop\output\exported' `
+  '-Drag.tokenization.tokenizer-path=.rag-models/bge-m3/tokenizer.json' test
+```
+
+第一条预期 6/6 通过，覆盖中文命中、来源恢复、workspace 过滤、topK、无词项空结果、输入错误、无 current、坏 manifest 和新版本切换。第二条不需要 Ollama 或联网，会在 JUnit 临时目录重建真实索引；预期打印 `documents=378, chunks=3667, workspace=软件部_AI应用, query=白盒测试, hits=10`，重复查询的 hit 列表完全一致，并且每条至少有一个来源属于指定知识库。失败时收集异常错误码、`CURRENT`、manifest、查询文本、workspace 范围和 surefire 报告；JUnit 自动清理临时索引，不修改正式目录。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -757,4 +828,20 @@ $env:MAVEN_OPTS='-Xms64m -Xmx768m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorC
 - 自动化证据：配置和发布测试 8/8 通过，覆盖默认/部署配置、SmartCN、存储字段、workspace 精确过滤、向量维数与数量、二次发布切换、旧版本保留，以及不完整 Embedding、ID 错位、缺来源和上游诊断拒绝。完整 `mvn test` 为 298 个：285 通过、13 个条件 smoke 跳过、0 失败、0 错误；`git diff --check` 通过。
 - 真实容量证据：真实 Task 1→7 得到 378 篇规范文档、459 条来源、3,667 个合法 chunk。测试按稳定 chunk ID 生成 3,667 个 1024 维非零假向量，在 JUnit 临时目录最后一次约 3.53 秒完成写入、manifest 落盘、重开和 current 解析；document/vector 数量、维数和知识库过滤命中全部正确。它没有调用 Ollama，因此证明的是索引容量与对应关系，不是向量语义效果。
 - 人工验收：先运行本节两条命令，检查 8/8 与 `378/459/3667/3667/1024`。部署目录测试时检查 `CURRENT -> versions/idx_*`、manifest 与空 staging；失败时收集错误码、current 和目录清单。Lucene 的 `jdk.incubator.vector` 警告只是可选性能优化，当前不要求修改 JVM 启动参数。
-- 兼容性与边界：没有数据库迁移、Controller、自动定时建索引、增量更新、查询、RRF、rerank、回答、ACL、OCR 或图片处理。当前历史版本不自动清理；索引模型变化必须整批重建。Task 9 已实现、完成验证、由用户验收并提交为 `167a1d9`；下一 Task 仍按独立范围推进。
+- 兼容性与边界：没有数据库迁移、Controller、自动定时建索引、增量更新、查询、RRF、rerank、回答、ACL、OCR 或图片处理。当前历史版本不自动清理；索引模型变化必须整批重建。Task 9 已实现、完成验证、由用户验收并提交为 `43cddc0`；下一 Task 仍按独立范围推进。
+
+## 18. Task 10 实现记录：BM25 文本召回 MVP
+
+- 背景：Task 9 已经把 `embedding_text` 和来源字段写入不可变 Lucene 版本，但没有任何读取方法。若直接同时加入向量、RRF、rerank 和回答，关键词召回异常时无法判断是分词、过滤、融合还是模型问题。
+- 目标与验收：从 `CURRENT` 指向的完整版本按中文自然语言执行 BM25；调用方必须指定一个或多个知识库；结果按分数返回原始 chunk 和完整来源；无索引、坏 manifest、非法输入和版本切换都有确定行为。
+- 方案取舍：采用 Lucene Core 自带 `QueryBuilder` + Task 9 相同的 `SmartChineseAnalyzer`，不新增 query-parser 依赖。自然语言不会把冒号、星号或括号解释成查询语法。文本查询用 SHOULD 词项保留基础召回率，workspace 使用 FILTER 不污染分数。向量与 RRF 留给后续独立 Task。
+- 代码结构：`RagBm25Retriever` 是 `rag/retrieval` 下的直接方法类，没有建立 Service/Impl 或 Controller。三个 record 分别保存规范请求、单条命中和汇总结果，实体只做不变量校验，不包含 Lucene 方法。
+- 请求边界：查询 1–4,096 字符，workspace 1–100 个，topK 1–100。查询和 workspace 去首尾空白，重复 workspace 稳定去重；非法值统一抛 `RAG_RETRIEVAL_INPUT_INVALID`。workspace 是检索范围而非 ACL。
+- 调用链：每次 search 解析 current 版本、读取并核对 manifest、打开 immutable reader、核对文档数、SmartCN 分词、构造 BM25 MUST + workspace FILTER、读取 topK 存储字段、Jackson 恢复来源，然后关闭全部 Lucene 资源。只有标点且没有词项时返回空列表。
+- 版本一致性：一次方法调用在 reader 关闭前只使用一个目录；`CURRENT` 切换后下一次 search 才打开新版本。测试先查旧索引、发布新索引后再查，结果 version ID 与 current 一致，旧版本目录仍存在。
+- 异常路径：新增输入、索引未就绪、索引无效和未预期检索失败四个公共错误码。manifest 缺失/坏 JSON/版本不符、reader 文档数不符或任一命中的存储字段损坏都会整次失败，不能静默丢掉坏 hit 后返回假完整结果。
+- 自动化证据：`RagBm25RetrieverTests` 6/6 通过，覆盖中文排序和来源、多 workspace、topK、稳定查询、无词项、全部输入限制、无 current、坏 manifest 和版本切换。首轮版本夹具使用“旧版本/新版本”时因共享“版本”词正常命中，证明 SHOULD/BM25 语义生效；改为互斥词后版本断言通过。
+- 真实语料证据：378 篇规范文档、3,667 chunk 的临时索引中，`workspace=软件部_AI应用` 查询“白盒测试”稳定返回 10 条，首条 score 7.0131，完整 search 约 98 ms，全部 hit 至少有一个指定知识库来源。测试向量是确定性假向量且没有调用 Ollama，结论只覆盖 BM25。
+- 完整回归：Java 21、Maven 3.8.6、768 MiB 堆和串行 GC 下，`mvn test` 共 305 个测试，291 通过、14 个条件 smoke 跳过、0 失败、0 错误。Lucene Vector API 仍只有可选性能提示。
+- 人工验收：运行本节两条命令，检查 6/6 与真实 `378/3667/10 hits`。手工调用时记录 request、result.indexVersionId、rank/score、来源 workspace；无 current 应返回 unavailable，损坏 manifest 应返回 invalid。测试临时目录由 JUnit 清理。
+- 兼容性与边界：没有依赖、配置、数据库、Controller、查询 Embedding、向量召回、RRF、rerank、回答、ACL、OCR 或图片变化。当前每次查询打开 reader，真实 98 ms 不是生产 SLA；Task 10 已实现、验证并由用户验收，Task 11 仍需独立审批。
