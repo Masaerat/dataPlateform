@@ -46,4 +46,11 @@ public interface DingtalkClient {
     default void downloadFile(String downloadUrl, Path targetFile) {
         throw new UnsupportedOperationException("downloadFile is not supported by this client");
     }
+
+    /**
+     * 下载知识库中的物理文件到本地目标路径。
+     */
+    default void downloadDentryFile(String operatorId, String dentryUuid, Path targetFile) {
+        throw new UnsupportedOperationException("downloadDentryFile is not supported by this client");
+    }
 }

@@ -6,6 +6,8 @@ import com.example.dataplatform.config.DingtalkExportProperties;
 import com.example.dataplatform.dingtalk.client.DingtalkClient;
 import com.example.dataplatform.dingtalk.client.response.DingtalkExportSubmitResult;
 import com.example.dataplatform.dingtalk.client.response.DingtalkExportTaskResult;
+import com.example.dataplatform.dingtalk.client.response.DingtalkDentryLocation;
+import com.example.dataplatform.dingtalk.client.response.DingtalkFileDownloadInfo;
 import com.example.dataplatform.dingtalk.client.response.DingtalkNode;
 import com.example.dataplatform.dingtalk.client.response.DingtalkNodePage;
 import com.example.dataplatform.dingtalk.client.response.DingtalkWorkspace;
@@ -28,6 +30,7 @@ import org.apache.hc.core5.util.Timeout;
 import org.springframework.stereotype.Component;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -45,8 +48,11 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 基于 Spring RestClient 的钉钉开放 API 客户端实现。
@@ -54,6 +60,10 @@ import java.util.Map;
 @Slf4j
 @Component
 public class DingtalkHttpClient implements DingtalkClient, InitializingBean, DisposableBean {
+    private static final String API_BASE_URL = "https://api.dingtalk.com";
+    private static final Set<String> FORBIDDEN_DOWNLOAD_HEADERS = Set.of(
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+            "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length");
     private final DingtalkExportProperties properties;
     private final RestClient restClient;
     private final SafeRemoteDownloadPolicy downloadPolicy;
@@ -72,12 +82,19 @@ public class DingtalkHttpClient implements DingtalkClient, InitializingBean, Dis
     DingtalkHttpClient(DingtalkExportProperties properties,
                        SafeRemoteDownloadPolicy downloadPolicy,
                        CloseableHttpClient downloadHttpClient) {
+        this(properties, downloadPolicy, downloadHttpClient, API_BASE_URL);
+    }
+
+    DingtalkHttpClient(DingtalkExportProperties properties,
+                       SafeRemoteDownloadPolicy downloadPolicy,
+                       CloseableHttpClient downloadHttpClient,
+                       String apiBaseUrl) {
         this.properties = properties;
         this.downloadPolicy = downloadPolicy;
         this.downloadHttpClient = downloadHttpClient;
         var requestFactory = requestFactory(properties);
         this.restClient = RestClient.builder()
-                .baseUrl("https://api.dingtalk.com")
+                .baseUrl(apiBaseUrl)
                 .requestFactory(requestFactory)
                 .build();
     }
@@ -169,13 +186,72 @@ public class DingtalkHttpClient implements DingtalkClient, InitializingBean, Dis
      */
     @Override
     public void downloadFile(String downloadUrl, Path targetFile) {
+        downloadFile(downloadUrl, Map.of(), targetFile);
+    }
+
+    /**
+     * 查询知识库物理文件的存储位置和签名下载信息后，将原文件下载到本地。
+     */
+    @Override
+    public void downloadDentryFile(String operatorId, String dentryUuid, Path targetFile) {
+        ensureConfigured();
+        try {
+            DingtalkDentryLocation location = queryDentryLocation(operatorId, dentryUuid);
+            DingtalkFileDownloadInfo downloadInfo = queryFileDownloadInfo(operatorId, location);
+            downloadFile(downloadInfo.downloadUrl(), downloadInfo.headers(), targetFile);
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            log.error("Failed to obtain DingTalk physical file download information, dentryUuid={}, "
+                            + "errorType={}, message={}",
+                    dentryUuid, exception.getClass().getSimpleName(), safeErrorMessage(exception));
+            throw downloadFailed("获取钉钉物理文件下载信息失败");
+        }
+    }
+
+    private DingtalkDentryLocation queryDentryLocation(String operatorId, String dentryUuid) {
+        String uri = UriComponentsBuilder
+                .fromPath("/v2.0/doc/dentries/{dentryUuid}/queryDentryId")
+                .queryParam("operatorId", operatorId)
+                .buildAndExpand(dentryUuid)
+                .encode()
+                .toUriString();
+        Map<String, Object> response = get(uri);
+        String resolvedUuid = requireResponseString(response, "dentryUuid");
+        String dentryId = requireResponseString(response, "dentryId");
+        String spaceId = requireResponseString(response, "spaceId");
+        return new DingtalkDentryLocation(resolvedUuid, dentryId, spaceId);
+    }
+
+    private DingtalkFileDownloadInfo queryFileDownloadInfo(String operatorId,
+                                                            DingtalkDentryLocation location) {
+        String uri = UriComponentsBuilder
+                .fromPath("/v1.0/storage/spaces/{spaceId}/dentries/{dentryId}/downloadInfos/query")
+                .queryParam("unionId", operatorId)
+                .buildAndExpand(location.spaceId(), location.dentryId())
+                .encode()
+                .toUriString();
+        Map<String, Object> response = post(uri, Map.of(
+                "option", Map.of("version", 1, "preferIntranet", false)
+        ));
+        String protocol = requireResponseString(response, "protocol");
+        if (!"HEADER_SIGNATURE".equals(protocol)) {
+            throw downloadFailed("钉钉物理文件下载协议不受支持");
+        }
+        Map<String, Object> signatureInfo = requireResponseMap(response, "headerSignatureInfo");
+        String downloadUrl = firstRequiredString(signatureInfo, "resourceUrls");
+        Map<String, String> headers = requireDownloadHeaders(signatureInfo, "headers");
+        return new DingtalkFileDownloadInfo(protocol, downloadUrl, headers);
+    }
+
+    private void downloadFile(String downloadUrl, Map<String, String> headers, Path targetFile) {
         Path partFile = targetFile.resolveSibling(targetFile.getFileName() + ".part");
         try {
             log.debug("Downloading DingTalk export file, host={}, targetFile={}",
                     safeDownloadHost(downloadUrl), targetFile);
             Files.createDirectories(targetFile.toAbsolutePath().getParent());
             Files.deleteIfExists(partFile);
-            long bytes = downloadToPartFile(URI.create(downloadUrl), partFile);
+            long bytes = downloadToPartFile(URI.create(downloadUrl), headers, partFile);
             moveCompletedDownload(partFile, targetFile);
             log.debug("Downloaded DingTalk export file, host={}, targetFile={}, bytes={}",
                     safeDownloadHost(downloadUrl), targetFile, bytes);
@@ -196,24 +272,32 @@ public class DingtalkHttpClient implements DingtalkClient, InitializingBean, Dis
         }
     }
 
-    private long downloadToPartFile(URI initialUri, Path partFile) throws Exception {
+    private long downloadToPartFile(URI initialUri, Map<String, String> headers, Path partFile) throws Exception {
         URI currentUri = initialUri;
         for (int redirects = 0; ; redirects++) {
             URI validatedUri = downloadPolicy.validate(currentUri);
-            DownloadAttempt attempt = executeDownloadRequest(validatedUri, partFile);
+            DownloadAttempt attempt = executeDownloadRequest(validatedUri, headers, partFile);
             if (!attempt.redirect()) {
                 return attempt.bytes();
             }
             if (redirects >= 5) {
                 throw downloadFailed("下载地址重定向超过 5 次");
             }
-            currentUri = validatedUri.resolve(attempt.location());
+            URI redirectUri = validatedUri.resolve(attempt.location());
+            if (!headers.isEmpty() && !sameOrigin(validatedUri, redirectUri)) {
+                throw downloadFailed("带签名请求头的下载不允许跨主机重定向");
+            }
+            currentUri = redirectUri;
         }
     }
 
     @SuppressWarnings("deprecation")
-    private DownloadAttempt executeDownloadRequest(URI uri, Path partFile) throws IOException {
-        CloseableHttpResponse response = downloadHttpClient.execute(new HttpGet(uri));
+    private DownloadAttempt executeDownloadRequest(URI uri,
+                                                   Map<String, String> headers,
+                                                   Path partFile) throws IOException {
+        HttpGet request = new HttpGet(uri);
+        headers.forEach(request::setHeader);
+        CloseableHttpResponse response = downloadHttpClient.execute(request);
         try {
             int status = response.getCode();
             if (isRedirect(status)) {
@@ -260,6 +344,19 @@ public class DingtalkHttpClient implements DingtalkClient, InitializingBean, Dis
 
     private boolean isRedirect(int status) {
         return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    private boolean sameOrigin(URI first, URI second) {
+        return first.getScheme().equalsIgnoreCase(second.getScheme())
+                && first.getHost().equalsIgnoreCase(second.getHost())
+                && effectivePort(first) == effectivePort(second);
+    }
+
+    private int effectivePort(URI uri) {
+        if (uri.getPort() >= 0) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     private BusinessException downloadFailed(String message) {
@@ -479,6 +576,70 @@ public class DingtalkHttpClient implements DingtalkClient, InitializingBean, Dis
             }
         }
         return null;
+    }
+
+    private String requireResponseString(Map<String, Object> source, String key) {
+        Object value = source == null ? null : source.get(key);
+        if (!(value instanceof String text) || text.isBlank()) {
+            throw downloadFailed("钉钉物理文件下载响应缺少字段: " + key);
+        }
+        return text;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> requireResponseMap(Map<String, Object> source, String key) {
+        Object value = source == null ? null : source.get(key);
+        if (!(value instanceof Map<?, ?> rawMap)) {
+            throw downloadFailed("钉钉物理文件下载响应缺少对象: " + key);
+        }
+        return (Map<String, Object>) rawMap;
+    }
+
+    private String firstRequiredString(Map<String, Object> source, String key) {
+        Object value = source.get(key);
+        if (!(value instanceof List<?> list) || list.isEmpty()) {
+            throw downloadFailed("钉钉物理文件下载响应缺少公共下载地址");
+        }
+        for (Object item : list) {
+            if (!(item instanceof String text)) {
+                throw downloadFailed("钉钉物理文件公共下载地址格式错误");
+            }
+            if (!text.isBlank()) {
+                return text;
+            }
+        }
+        throw downloadFailed("钉钉物理文件下载响应缺少公共下载地址");
+    }
+
+    private Map<String, String> requireDownloadHeaders(Map<String, Object> source, String key) {
+        Object value = source.get(key);
+        if (!(value instanceof Map<?, ?> rawHeaders)) {
+            throw downloadFailed("钉钉物理文件下载响应缺少签名请求头");
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : rawHeaders.entrySet()) {
+            if (!(entry.getKey() instanceof String name) || !(entry.getValue() instanceof String headerValue)
+                    || !isValidHeaderName(name) || containsControlCharacter(headerValue)
+                    || FORBIDDEN_DOWNLOAD_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+                throw downloadFailed("钉钉物理文件签名请求头格式错误");
+            }
+            headers.put(name, headerValue);
+        }
+        return Map.copyOf(headers);
+    }
+
+    private boolean isValidHeaderName(String name) {
+        return !name.isBlank() && name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+    }
+
+    private boolean containsControlCharacter(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            if (character <= 31 || character == 127) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -32,25 +32,27 @@
 
 | 大模块 | 职责 | 当前状态 | 依赖 | 开发者文档 | 下一步 |
 | --- | --- | --- | --- | --- | --- |
-| 钉钉文档导出 | 路径发现、收集、导出、转换、增量缓存、安全下载、进度和启动恢复 | 已实现；自动测试覆盖，真实租户待验收 | 钉钉 OpenAPI、MyBatis、本地文件 | `docs/modules/01-dingtalk-export.md` | 真实租户联调与生产容量基线 |
+| 钉钉文档导出 | 路径发现、收集、导出、转换、增量缓存、安全下载、进度和启动恢复 | 在线文档已实现；物理文件下载代码处于 WIP，真实租户被组织授权等级阻塞 | 钉钉 OpenAPI、MyBatis、本地文件 | `docs/modules/01-dingtalk-export.md` | 补齐下载信息 API 的组织授权后重跑 Task 16 验收 |
 | 文档交付 | 客户端鉴权、路径授权、幂等、导出编排、ZIP、下载、清理和恢复 | 已实现；自动测试覆盖，真实客户端待验收 | 钉钉导出模块、MyBatis、本地文件 | `docs/modules/02-document-delivery.md` | 真实客户端端到端验收 |
 | 定时同步 | Cron/时区触发、多 Wiki 路径提交、近期活跃 Job 去重和失败隔离 | 配置驱动 MVP 已实现；真实时钟和租户待验收 | Spring 调度、钉钉导出模块、Job Mapper | `docs/modules/03-scheduled-sync.md` | 真实环境定时触发验收 |
-| 文本 RAG | 读取 exported，负责处理、索引、混合召回、精排、回答和评测 | Task 1–15 已验收 | 本地 exported、flexmark、DJL tokenizer、Ollama `bge-m3`、Lucene | `docs/modules/04-rag.md` | 规划新版重新同步，确认 19 条排除并修复剩余 `.xlsx` 真实失败 |
+| 文本 RAG | 读取 exported，负责处理、索引、混合召回、精排、回答和评测 | Task 1–15 已验收；Task 16 上游快照仍有 1 条真实覆盖失败 | 本地 exported、flexmark、DJL tokenizer、Ollama `bge-m3`、Lucene | `docs/modules/04-rag.md` | 完成 Task 16 后再进行真实全量 Embedding 和索引发布 |
 
 共享 `common`、`component` 和 `config` 不是独立业务大模块；其实现按主要使用方记录在上述三份文档中。
 
 ## 当前工作
 
 - 当前里程碑：文本 RAG 已有从 exported 到 Lucene `CURRENT` 的严格全量构建入口，以及同版本 BM25、向量、RRF 混合召回和离线评测；精排和回答尚未实现。
-- 当前 Task：2026-08-14 RAG Task 15“区分主动排除与真实导出失败”已实现、完成自动验证、由用户验收并提交；Task 16 正在准备执行申请，尚未批准或实施。
+- 当前 Task：Task 16“修复钉钉知识库物理文件下载并重新生成完整 exported 快照”已批准并实现代码，但真实验收被钉钉 `orgAuthLevelNotEnough` 阻塞；当前只能作为 WIP 保存，不能标记完成或进入 Task 17。
 - 所属大模块：跨钉钉文档导出与文本 RAG；导出端产生可信 `EXCLUDED/excludedDocuments` 事实，RAG 端只读取并执行严格闸门，不按文件名自行猜测。
-- 验收标准：`.able/.amind/.dlink` 不调用钉钉、不重试、不算真实失败；新版报告单列排除项；RAG 接受任意数量的可信排除项，但任何 `failedDocuments`、扫描 issue、漏切、切块诊断或向量失败仍不能切换 `CURRENT`。
-- 允许范围：导出状态/策略/计划/Worker/进度/报告、RAG ingestion/domain/pipeline、相关测试、两个模块文档和项目事实；用户原有 `application.yml` 调试改动保持不动。
-- 明确不做：不调用真实钉钉、不重新同步、不修改文档交付 ZIP 契约、不生成正式索引，也不做自动触发、增量索引、rerank、回答、权限、OCR、图片或多模态。
-- 当前已完成：新增统一范围策略与 `EXCLUDED` 状态；报告新增 `excludedDocuments`；扫描结果拆成文档、排除、真实失败、issue 四组；成功构建报告记录排除数，pipeline 只放行排除项而继续阻断真实失败。
-- 当前验证结果：Task 15 定向 49/49；完整回归 338 个测试中 319 通过、19 条件跳过、0 失败、0 错误。旧磁盘快照只读结果仍为 459 个文档、0 条排除、20 条覆盖失败、0 issue，符合兼容规则。
-- 必须保持：只有新版导出端能声明排除；普通文档不能伪装为 `EXCLUDED`；`.xlsx` 当前仍属于应支持格式；pipeline 继续要求零真实覆盖失败、零扫描 issue、完整切块和完整向量。
-- 下一步：提交 Task 16 独立执行计划，修复物理 `.xlsx` 下载链路并用新版重新同步，预计得到 19 条排除和 0 条真实失败；真实 `bge-m3` 全量构建继续作为下一独立 Task。
+- 验收标准：物理 `.xlsx/.xls/.csv/.pdf/.ppt/.pptx/.zip/.rar/.7z` 不再调用只支持在线文档的异步导出接口；完整快照必须有约 19 条可信排除、`failedDocuments=0`，RAG 必须得到 `coverageFailures=0` 和 `issues=0`。
+- 允许范围：`DingtalkClient`、`DingtalkHttpClient`、两个纯响应对象、`DingtalkDocumentExportWorker`、相关测试、导出模块文档和项目事实；用户原有 `application.yml` 调试改动保持不动。
+- 明确不做：不修改钉钉组织权限、不放松下载安全规则、不手改 `_export-report.json`，不生成正式 Lucene 索引，也不做权限/ACL、OCR、图片理解或多模态检索。
+- 当前已实现：新增 UUID 到 `spaceId/dentryId` 的查询、新增 `HEADER_SIGNATURE` 下载信息解析、签名 Header 下载、危险 Header 拒绝、签名跨来源重定向拒绝，以及物理文件和 `.axls` 的分流；物理文件不写 `dingtalkTaskId`。下载仍复用 HTTPS/域名/DNS/大小/超时/逐跳重定向/`.part`/原子移动保护。
+- 自动验证结果：Task 16 定向测试 30/30；2026-08-14 使用 Java 21、Maven 3.9.9 执行 `mvn clean test`，共 343 个测试，324 通过、19 个条件 smoke 跳过、0 失败、0 错误。
+- 真实验收结果：Job `exp_20260814152935_2cf6d0` 收集 403 篇，最终 `PARTIAL_SUCCESS`，发布 383 篇、排除 19 篇、失败 1 篇。新报告正确得到 `.able=13/.dlink=5/.amind=1`；RAG smoke 为 `documents=470/exclusions=19/coverageFailures=1/issues=0`。
+- 当前阻塞：UUID `QOG9lyrgJP3AAkkoHvxxpakEVzN67Mw4`（`SST21-420-V230_0540-2.0 QAC问题清单报告.xlsx`）已成功解析为 `spaceId=26770617708`、`dentryId=225621852692`，但 `POST /v1.0/storage/spaces/{spaceId}/dentries/{dentryId}/downloadInfos/query` 返回 HTTP 403、`orgAuthLevelNotEnough`、`auth level of org is not enough`；可供钉钉支持定位的 requestId 为 `019FFF2D-DC6C-79EE-8FFC-428096270B07`。
+- 必须保持：该失败是外部组织授权停止条件，不得改回在线文档导出、扩大下载域名、绕过签名或把 `.xlsx` 伪装成排除项。Task 16 WIP 会推送到远端 `rag-text`，但不代表验收完成。
+- 下一步：由钉钉管理员核对当前应用调用“获取文件下载信息”接口所需的应用权限和组织授权等级；授权调整后从 Task 16 真实同步验收继续，只有 `failedDocuments=0` 且 RAG 零覆盖失败后才补全模块文档并完成 Task 16。真实 `bge-m3` 全量构建仍属于后续独立 Task 17。
 - 前置条件：真实索引成功发布后，才能准备与该版本来源 UUID 对应的真实评测集；索引、模型或文档变化后必须重新评测。
 
 ## 已完成 Task 索引
@@ -197,8 +199,8 @@
 - Task 15 真实只读验证：当前旧 exported 返回 459 个文档、0 条排除、20 条覆盖失败、0 issue；没有调用钉钉、修改报告或写正式索引。
 - 最近完整回归：2026-08-14 使用 Java 21、Maven 3.8.6、768 MiB 测试堆和串行 GC 运行 `mvn clean test`，共 338 个测试，319 通过、0 失败、0 错误、19 个条件 smoke 跳过。
 - 容量命令：`mvn -Dsmoke.enabled=true -Dsmoke.doc-count=1000 -Dtest=DingtalkExportCapacitySmokeTests test`。
-- 尚未验证：真实钉钉端到端、生产 MySQL 与磁盘、多实例并发、真实网络故障、生产性能基线。
-- 人工验收：仓库中没有可证明已经完成的真实环境验收记录。
+- 尚未验证：Task 16 物理文件成功下载、零失败完整快照、生产多实例并发、真实网络故障和生产性能基线。
+- 人工验收：2026-08-14 已在真实钉钉租户、MySQL 和桌面输出目录执行 Task 16，但结果因组织授权不足为部分成功，不能作为完成验收。
 
 ## 恢复上下文时必须读取
 
@@ -207,7 +209,7 @@
 - 关键代码：Task 15 上游见 `DingtalkDocumentScopePolicy`、`DingtalkDocumentIncrementalPlanner`、`DingtalkDocumentExportWorker` 和 `ReadableDocumentSnapshotPublisher`；RAG 见 `RagSnapshotReader`、`RagSourceExclusion`、`RagSnapshotScanResult`、`RagIndexBuildPipeline` 和 `RagIndexBuildReport`。
 - 数据：`src/main/resources/db/migration/V1__*.sql` 至 `V9__*.sql`、`src/main/resources/mapper/*.xml`。
 - 测试：`src/test/java/com/example/dataplatform`。
-- 下一步前确认：Task 15 已实现、完成自动验证、由用户验收并提交；Task 16 执行申请尚待用户批准。当前真实快照仍是旧报告，真实索引发布继续作为后续独立 Task。
+- 下一步前确认：Task 15 已验收并提交；Task 16 代码和自动测试已完成，但真实验收被 `orgAuthLevelNotEnough` 阻塞并以 WIP 推送。恢复时先确认钉钉组织授权是否已调整，再重跑同一真实同步；不得直接开始 Task 17 或发布正式索引。
 
 ## 2026-08-10 可读目录镜像事实
 

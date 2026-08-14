@@ -51,6 +51,8 @@ public class DingtalkDocumentExportWorker {
             ".txt", ".rtf", ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2",
             ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff",
             ".mp3", ".wav", ".m4a", ".mp4", ".mov", ".avi", ".mkv");
+    private static final Set<String> PHYSICAL_DENTRY_EXTENSIONS = Set.of(
+            ".xlsx", ".xls", ".csv", ".pdf", ".ppt", ".pptx", ".zip", ".rar", ".7z");
 
     private final DingtalkClient dingtalkClient;
     private final LocalExportWriter writer;
@@ -455,8 +457,15 @@ public class DingtalkDocumentExportWorker {
             String replacementHref = null;
             if (dentryUuid != null && !dentryUuid.isBlank() && !visitingDentryUuids.contains(dentryUuid)) {
                 try {
-                    replacementHref = exportReferencedDocument(
-                            operatorId, documentDirectory, visitingDentryUuids, label, dentryUuid, cancelled);
+                    if (isPhysicalDentryFile(label)) {
+                        replacementHref = exportDingtalkAttachment(
+                                operatorId, documentDirectory, label, dentryUuid,
+                                directAttachmentFormat(label), taskId -> {
+                                }, cancelled);
+                    } else {
+                        replacementHref = exportReferencedDocument(
+                                operatorId, documentDirectory, visitingDentryUuids, label, dentryUuid, cancelled);
+                    }
                 } catch (Exception exception) {
                     throwIfCancelled(cancelled);
                     warnings.add("Referenced document export failed, trying attachment download: " + label + " (" + exception.getMessage() + ")");
@@ -575,6 +584,14 @@ public class DingtalkDocumentExportWorker {
                                             Consumer<String> taskIdConsumer,
                                             AtomicBoolean cancelled) throws Exception {
         throwIfCancelled(cancelled);
+        Path attachmentsDirectory = documentDirectory.resolve("attachments");
+        Files.createDirectories(attachmentsDirectory);
+        String fileName = attachmentFileNameWithExtension(label, targetFormat);
+        fileName = uniqueFileName(attachmentsDirectory, fileName);
+        if (isPhysicalDentryFile(label)) {
+            dingtalkClient.downloadDentryFile(operatorId, dentryUuid, attachmentsDirectory.resolve(fileName));
+            return "attachments/" + fileName;
+        }
         var submitResult = dingtalkClient.submitExport(operatorId, dentryUuid, targetFormat);
         taskIdConsumer.accept(submitResult.taskId());
         throwIfCancelled(cancelled);
@@ -582,10 +599,6 @@ public class DingtalkDocumentExportWorker {
                 ? submitResult.downloadUrl()
                 : waitForDownloadUrl(operatorId, submitResult.taskId(), cancelled);
 
-        Path attachmentsDirectory = documentDirectory.resolve("attachments");
-        Files.createDirectories(attachmentsDirectory);
-        String fileName = attachmentFileNameWithExtension(label, targetFormat);
-        fileName = uniqueFileName(attachmentsDirectory, fileName);
         throwIfCancelled(cancelled);
         dingtalkClient.downloadFile(downloadUrl, attachmentsDirectory.resolve(fileName));
         return "attachments/" + fileName;
@@ -602,6 +615,11 @@ public class DingtalkDocumentExportWorker {
                                               Consumer<String> taskIdConsumer,
                                               AtomicBoolean cancelled) throws Exception {
         throwIfCancelled(cancelled);
+        String fileName = attachmentFileNameWithExtension(label, targetFormat);
+        if (isPhysicalDentryFile(label)) {
+            dingtalkClient.downloadDentryFile(operatorId, dentryUuid, documentDirectory.resolve(fileName));
+            return fileName;
+        }
         var submitResult = dingtalkClient.submitExport(operatorId, dentryUuid, targetFormat);
         taskIdConsumer.accept(submitResult.taskId());
         throwIfCancelled(cancelled);
@@ -609,7 +627,6 @@ public class DingtalkDocumentExportWorker {
                 ? submitResult.downloadUrl()
                 : waitForDownloadUrl(operatorId, submitResult.taskId(), cancelled);
 
-        String fileName = attachmentFileNameWithExtension(label, targetFormat);
         throwIfCancelled(cancelled);
         dingtalkClient.downloadFile(downloadUrl, documentDirectory.resolve(fileName));
         return fileName;
@@ -636,6 +653,11 @@ public class DingtalkDocumentExportWorker {
             case ".7z" -> "7z";
             default -> null;
         };
+    }
+
+    private boolean isPhysicalDentryFile(String fileName) {
+        String extension = extensionOf(fileName);
+        return extension != null && PHYSICAL_DENTRY_EXTENSIONS.contains(extension);
     }
 
     /**

@@ -16,12 +16,15 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.net.URI;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -233,6 +236,126 @@ class DingtalkHttpClientTests {
     }
 
     @Test
+    void downloadDentryFileQueriesStorageLocationAndForwardsSignatureHeaders() throws Exception {
+        AtomicReference<String> locationQuery = new AtomicReference<>();
+        AtomicReference<String> downloadInfoQuery = new AtomicReference<>();
+        AtomicReference<String> downloadInfoBody = new AtomicReference<>();
+        AtomicReference<String> signature = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/v1.0/oauth2/accessToken", exchange ->
+                sendJson(exchange, 200, "{\"accessToken\":\"test-token\",\"expireIn\":7200}"));
+        server.createContext("/v2.0/doc/dentries/file-uuid/queryDentryId", exchange -> {
+            locationQuery.set(exchange.getRequestURI().getRawQuery());
+            sendJson(exchange, 200,
+                    "{\"dentryUuid\":\"file-uuid\",\"dentryId\":\"dentry-1\",\"spaceId\":\"space-1\"}");
+        });
+        server.createContext("/v1.0/storage/spaces/space-1/dentries/dentry-1/downloadInfos/query", exchange -> {
+            downloadInfoQuery.set(exchange.getRequestURI().getRawQuery());
+            downloadInfoBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String url = "http://localhost:" + server.getAddress().getPort() + "/signed-file";
+            sendJson(exchange, 200, "{\"protocol\":\"HEADER_SIGNATURE\",\"headerSignatureInfo\":{"
+                    + "\"resourceUrls\":[\"" + url + "\"],"
+                    + "\"headers\":{\"x-oss-signature\":\"signed-value\"}}}");
+        });
+        server.createContext("/signed-file", exchange -> {
+            signature.set(exchange.getRequestHeaders().getFirst("x-oss-signature"));
+            byte[] content = new byte[]{41, 42, 43};
+            exchange.sendResponseHeaders(200, content.length);
+            exchange.getResponseBody().write(content);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Path target = tempDir.resolve("physical.xlsx");
+            DingtalkHttpClient client = apiClient(server);
+
+            client.downloadDentryFile("operator-1", "file-uuid", target);
+
+            assertThat(Files.readAllBytes(target)).containsExactly(41, 42, 43);
+            assertThat(locationQuery.get()).isEqualTo("operatorId=operator-1");
+            assertThat(downloadInfoQuery.get()).isEqualTo("unionId=operator-1");
+            assertThat(downloadInfoBody.get()).contains("\"version\":1").contains("\"preferIntranet\":false");
+            assertThat(signature.get()).isEqualTo("signed-value");
+            assertThat(tempDir.resolve("physical.xlsx.part")).doesNotExist();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void downloadDentryFileRejectsUnsupportedProtocolAndEmptyPublicUrl() throws Exception {
+        HttpServer server = dingtalkApiServer("{\"protocol\":\"URL\",\"headerSignatureInfo\":{"
+                + "\"resourceUrls\":[],\"headers\":{}}}", 200);
+        try {
+            Path target = tempDir.resolve("unsupported.xlsx");
+
+            assertDentryDownloadRejected(apiClient(server), target);
+
+            assertThat(target).doesNotExist();
+            assertThat(tempDir.resolve("unsupported.xlsx.part")).doesNotExist();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void downloadDentryFileRejectsDangerousSignatureHeader() throws Exception {
+        HttpServer server = dingtalkApiServer("{\"protocol\":\"HEADER_SIGNATURE\",\"headerSignatureInfo\":{"
+                + "\"resourceUrls\":[\"https://localhost/file\"],"
+                + "\"headers\":{\"Connection\":\"keep-alive\"}}}", 200);
+        try {
+            assertDentryDownloadRejected(apiClient(server), tempDir.resolve("bad-header.xlsx"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void signedDentryDownloadRejectsCrossOriginRedirectWithoutLeakingHeaders() throws Exception {
+        AtomicInteger redirectedRequests = new AtomicInteger();
+        HttpServer redirectTarget = startServer("/target", exchange -> {
+            redirectedRequests.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        HttpServer apiServer = HttpServer.create(new InetSocketAddress(0), 0);
+        apiServer.createContext("/v1.0/oauth2/accessToken", exchange ->
+                sendJson(exchange, 200, "{\"accessToken\":\"test-token\",\"expireIn\":7200}"));
+        apiServer.createContext("/v2.0/doc/dentries/file-uuid/queryDentryId", exchange ->
+                sendJson(exchange, 200,
+                        "{\"dentryUuid\":\"file-uuid\",\"dentryId\":\"dentry-1\",\"spaceId\":\"space-1\"}"));
+        apiServer.createContext("/v1.0/storage/spaces/space-1/dentries/dentry-1/downloadInfos/query", exchange -> {
+            String url = "http://localhost:" + apiServer.getAddress().getPort() + "/redirect";
+            sendJson(exchange, 200, "{\"protocol\":\"HEADER_SIGNATURE\",\"headerSignatureInfo\":{"
+                    + "\"resourceUrls\":[\"" + url + "\"],\"headers\":{\"x-signature\":\"secret\"}}}");
+        });
+        apiServer.createContext("/redirect", exchange -> {
+            exchange.getResponseHeaders().add("Location",
+                    "http://localhost:" + redirectTarget.getAddress().getPort() + "/target");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        apiServer.start();
+        try {
+            assertDentryDownloadRejected(apiClient(apiServer), tempDir.resolve("redirected.xlsx"));
+            assertThat(redirectedRequests.get()).isZero();
+        } finally {
+            apiServer.stop(0);
+            redirectTarget.stop(0);
+        }
+    }
+
+    @Test
+    void downloadDentryFileMapsStorageApiFailureToDownloadError() throws Exception {
+        HttpServer server = dingtalkApiServer("{\"code\":\"Forbidden\"}", 403);
+        try {
+            assertDentryDownloadRejected(apiClient(server), tempDir.resolve("forbidden.xlsx"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void safeApiNameRemovesQueryString() {
         DingtalkHttpClient client = client(properties());
 
@@ -274,6 +397,41 @@ class DingtalkHttpClientTests {
         SafeRemoteDownloadPolicy policy = mock(SafeRemoteDownloadPolicy.class);
         when(policy.validate(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new DingtalkHttpClient(properties, policy, downloadHttpClient());
+    }
+
+    private DingtalkHttpClient apiClient(HttpServer server) {
+        SafeRemoteDownloadPolicy policy = mock(SafeRemoteDownloadPolicy.class);
+        when(policy.validate(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        return new DingtalkHttpClient(properties(), policy, downloadHttpClient(),
+                "http://localhost:" + server.getAddress().getPort());
+    }
+
+    private HttpServer dingtalkApiServer(String downloadInfoResponse, int downloadInfoStatus) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/v1.0/oauth2/accessToken", exchange ->
+                sendJson(exchange, 200, "{\"accessToken\":\"test-token\",\"expireIn\":7200}"));
+        server.createContext("/v2.0/doc/dentries/file-uuid/queryDentryId", exchange ->
+                sendJson(exchange, 200,
+                        "{\"dentryUuid\":\"file-uuid\",\"dentryId\":\"dentry-1\",\"spaceId\":\"space-1\"}"));
+        server.createContext("/v1.0/storage/spaces/space-1/dentries/dentry-1/downloadInfos/query", exchange ->
+                sendJson(exchange, downloadInfoStatus, downloadInfoResponse));
+        server.start();
+        return server;
+    }
+
+    private void assertDentryDownloadRejected(DingtalkHttpClient client, Path target) {
+        assertThatThrownBy(() -> client.downloadDentryFile("operator-1", "file-uuid", target))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(exception -> assertThat(((BusinessException) exception).getErrorCode())
+                        .isEqualTo(ErrorCode.DINGTALK_DOWNLOAD_FAILED));
+    }
+
+    private void sendJson(com.sun.net.httpserver.HttpExchange exchange, int status, String json) throws java.io.IOException {
+        byte[] body = json.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
     }
 
     private CloseableHttpClient downloadHttpClient() {

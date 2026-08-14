@@ -174,7 +174,9 @@ class DingtalkDocumentExportWorkerTests {
         assertThat(Files.readAllBytes(documentDirectory.resolve("account-sheet.xlsx")))
                 .containsExactly(21, 22, 23);
         assertThat(documentDirectory.resolve("attachments")).doesNotExist();
-        assertThat(client.formats).containsExactly("xlsx");
+        assertThat(client.formats).isEmpty();
+        assertThat(client.downloadedDentryUuids).containsExactly("sheet-node");
+        assertThat(result.getDingtalkTaskId()).isNull();
     }
 
     @Test
@@ -205,6 +207,7 @@ class DingtalkDocumentExportWorkerTests {
         assertThat(documentDirectory.resolve("assets")).doesNotExist();
         assertThat(documentDirectory.resolve("attachments")).doesNotExist();
         assertThat(client.formats).containsExactly("xlsx");
+        assertThat(client.downloadedDentryUuids).isEmpty();
     }
 
     @Test
@@ -265,7 +268,8 @@ class DingtalkDocumentExportWorkerTests {
         assertThat(Files.readAllBytes(documentDirectory.resolve("account-sheet.xlsx")))
                 .containsExactly(31, 32, 33);
         assertThat(client.downloadAttempts).isEqualTo(2);
-        assertThat(client.formats).containsExactly("xlsx", "xlsx");
+        assertThat(client.formats).isEmpty();
+        assertThat(client.downloadedDentryUuids).containsExactly("sheet-node", "sheet-node");
     }
 
     @Test
@@ -329,6 +333,7 @@ class DingtalkDocumentExportWorkerTests {
         assertThat(Files.readAllBytes(documentDirectory.resolve("attachments").resolve("account-sheet.xlsx")))
                 .containsExactly(13, 14, 15);
         assertThat(client.downloadedUrls).contains("https://example.test/files/release-package.rar");
+        assertThat(client.downloadedDentryUuids).containsExactly("binary-node");
     }
 
     @Test
@@ -472,6 +477,7 @@ class DingtalkDocumentExportWorkerTests {
 
     private static class TopLevelAttachmentClient extends FakeDingtalkClient {
         private final List<String> formats = new ArrayList<>();
+        private final List<String> downloadedDentryUuids = new ArrayList<>();
 
         @Override
         public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
@@ -493,6 +499,16 @@ class DingtalkDocumentExportWorkerTests {
                 throw new RuntimeException(exception);
             }
         }
+
+        @Override
+        public void downloadDentryFile(String operatorId, String dentryUuid, Path targetFile) {
+            downloadedDentryUuids.add(dentryUuid);
+            try {
+                Files.write(targetFile, new byte[]{21, 22, 23});
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
+        }
     }
 
     private static class UnsupportedExtensionClient extends FakeDingtalkClient {
@@ -507,6 +523,7 @@ class DingtalkDocumentExportWorkerTests {
 
     private static class FlakyDownloadClient extends FakeDingtalkClient {
         private final List<String> formats = new ArrayList<>();
+        private final List<String> downloadedDentryUuids = new ArrayList<>();
         private int downloadAttempts;
 
         @Override
@@ -517,6 +534,20 @@ class DingtalkDocumentExportWorkerTests {
 
         @Override
         public void downloadFile(String downloadUrl, Path targetFile) {
+            downloadAttempts++;
+            if (downloadAttempts == 1) {
+                throw new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, "temporary read timeout");
+            }
+            try {
+                Files.write(targetFile, new byte[]{31, 32, 33});
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
+        }
+
+        @Override
+        public void downloadDentryFile(String operatorId, String dentryUuid, Path targetFile) {
+            downloadedDentryUuids.add(dentryUuid);
             downloadAttempts++;
             if (downloadAttempts == 1) {
                 throw new BusinessException(ErrorCode.DINGTALK_DOWNLOAD_FAILED, "temporary read timeout");
@@ -578,6 +609,7 @@ class DingtalkDocumentExportWorkerTests {
 
     private static class AttachmentLinkClient extends FakeDingtalkClient {
         private final List<String> downloadedUrls = new ArrayList<>();
+        private final List<String> downloadedDentryUuids = new ArrayList<>();
 
         @Override
         public DingtalkExportSubmitResult submitExport(String operatorId, String dentryUuid, String targetFormat) {
@@ -626,6 +658,16 @@ class DingtalkDocumentExportWorkerTests {
                     return;
                 }
                 writeDocxWithImage(targetFile);
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
+        }
+
+        @Override
+        public void downloadDentryFile(String operatorId, String dentryUuid, Path targetFile) {
+            downloadedDentryUuids.add(dentryUuid);
+            try {
+                Files.write(targetFile, new byte[]{10, 11, 12});
             } catch (Exception exception) {
                 throw new RuntimeException(exception);
             }
