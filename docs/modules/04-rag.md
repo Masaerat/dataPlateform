@@ -18,13 +18,13 @@
   -> rag.index Lucene 文本/向量全量索引与原子发布（Task 9 已验收）
   -> rag.retrieval SmartCN/BM25 文本召回（Task 10 已验收）
   -> rag.retrieval 查询 Embedding + Lucene KNN 向量召回（Task 11 已验收）
-  -> rag.retrieval RRF 混合融合（未实现）
+  -> rag.retrieval RRF 混合融合（Task 12 已实现，待验收）
   -> rag.rerank 精排（未实现）
   -> rag.answer 上下文组装与回答（未实现）
   -> rag.evaluation 效果评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本，Task 10/11 分别由 `RagBm25Retriever` 和 `RagVectorRetriever` 从同类 current 快照做知识库过滤召回。本地或线上模型的 HTTP 差异留在模型适配器中；BM25 不调用模型，向量召回每次调用一次 QUERY Embedding。当前没有 RRF 融合、Controller 或回答，不能把两路独立命中理解成完整 RAG 已完成。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本，Task 10/11 分别由 `RagBm25Retriever` 和 `RagVectorRetriever` 从同类 current 快照做知识库过滤召回，Task 12 由 `RagHybridRetriever` 固定一次快照后执行两路并按 rank 做 RRF。本地或线上模型的 HTTP 差异留在模型适配器中；BM25 不调用模型，混合检索每次只通过向量路线调用一次 QUERY Embedding。当前没有 rerank、Controller 或回答，混合候选仍不是最终答案。
 
 ## 2. 当前范围
 
@@ -301,6 +301,20 @@ Task 11 沿用 `RagTextSearchRequest` 和 `RagTextSearchHit`，新增对象和�
 
 `RagEmbeddingClient.model()` 的 provider、模型名和维数必须与 manifest 的 `model` 完全一致，模型请求返回的 `RagEmbeddingResult.model()` 还会再核对一次。这样本地 `bge-m3` 和未来线上 adapter 都遵守同一约束：只要向量空间发生变化，就重建完整索引，不能让“同为 1024 维”掩盖模型不同。向量查询不设置经验相似度阈值，因为首版需要先保留完整 topK 供后续离线评测和 RRF；Lucene cosine score 与 BM25 score 的数值尺度也不能直接比较或相加。
 
+### 4.14 Task 12 的混合检索对象
+
+Task 12 不改变两路 Lucene 查询，而是在它们上方增加纯 Java 编排与结果对象：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagHybridRetriever` | 只解析一次 current 快照，按显式候选深度执行 BM25 与向量召回，按 chunk ID 合并并计算 RRF |
+| `RagHybridSearchOptions` | 保存 BM25 候选数、向量候选数和 `rrfK`；默认分别为 100、100、60 |
+| `RagRetrievedChunk` | 保存与路线分数无关的 chunk 正文、位置、标题路径和完整来源，避免把某一路 rank 当作最终 rank |
+| `RagHybridSearchHit` | 保存最终 rank、RRF 分数、共享 chunk，以及可空的 BM25/向量原始 rank 和 score |
+| `RagHybridSearchResult` | 保存索引版本、请求、参数、查询模型/token/Embedding 耗时、两路候选数与耗时、最终 hits 和总耗时 |
+
+候选深度必须为 1–100 且不小于最终 `topK`。RRF 对每条存在的路线计算 `1 / (rrfK + routeRank)` 后求和；只命中一路的 chunk 仍是合法候选。最终排序依次使用 RRF 降序、贡献路线数降序、最好路线 rank 升序、chunk ID 升序。原始 BM25 和 cosine score 只保留给排障与评测，不参与融合，避免两个异构量纲被错误相加。
+
 ## 5. 代码入口与执行顺序
 
 入口是 `RagSnapshotReader.scan(Path exportedRoot)`。它是 `rag/component` 下的单一具体类，没有对应的 service 接口和 Impl，调用方式：
@@ -555,7 +569,27 @@ RagVectorSearchResult result = retriever.search(
 7. 复用公共 support 恢复与 BM25 相同的完整 chunk 元数据。去重文档只要任一来源属于指定 workspace 就能命中，所以主来源可能属于另一个知识库，调用方应查看 `sources` 判断覆盖范围。
 8. 返回 `RagVectorSearchResult`，其中分别保存模型报告的 query token/Embedding duration 和包含 current 解析、模型调用、reader、KNN、元数据恢复的总 duration；随后关闭 reader 和 directory。
 
-当前两种查询每次都重新打开 reader，这让版本生命周期简单且不会持有旧目录句柄，适合尚无 Controller/并发 SLA 的 MVP。两个 retriever 还提供包内 snapshot 重载，使后续混合召回可以先固定同一个版本再执行两路；Task 11 没有创建融合器。未来若有明确高并发指标，可在独立 Task 中设计基于版本 ID 的 reader 缓存、引用计数和关闭策略，不能只把 reader 变成长生命周期成员而忽略 current 切换。
+Task 12 的直接调用方式是：
+
+```java
+RagHybridRetriever retriever = new RagHybridRetriever(
+        ragEmbeddingClient,
+        ragLuceneIndexPublisher,
+        objectMapper
+);
+RagHybridSearchResult result = retriever.search(
+        new RagTextSearchRequest(
+                "数据库故障以后怎样从备份恢复？",
+                List.of("软件部_AI应用"),
+                10
+        ),
+        new RagHybridSearchOptions(100, 100, 60)
+);
+```
+
+混合查询先规范输入并解析一次 `CURRENT`，随后构造两个只改变候选 `topK` 的内部请求。BM25 和向量 retriever 都通过包内重载读取同一个 `RagRetrievalIndexSnapshot`；即使 QUERY Embedding 期间发布器切换 current，本次两路仍读取开始时的旧不可变版本。两路都成功后才按 chunk ID 合并；同一 chunk 的两份存储元数据必须完全一致，否则索引视为损坏。纯标点导致 BM25 没有分析词项属于成功的空路线，向量候选仍可返回；模型、索引或任一路真正失败时整次调用失败，不静默降级成单路。
+
+当前 BM25、向量和混合查询都会按调用打开 reader。混合查询顺序执行 BM25 和向量路线，逻辑清楚且没有引入线程池；在当前每库 300–1,000 篇短文档、每路最多 100 个候选的规模下，融合本身只处理最多 200 个唯一 chunk。未来有 Controller 和明确并发 SLA 后，再单独评估 reader 缓存、并行路线、查询缓存或失败降级，不能提前把这些策略混进 RRF 正确性。
 
 ## 6. 失败边界与容量
 
@@ -579,14 +613,14 @@ Token 计数有两层失败：
 - `RAG_INDEX_BUILD_FAILED`：Lucene 写入、manifest 序列化或重开验证失败；staging 不会成为 current。
 - `RAG_INDEX_PUBLISH_FAILED`：版本已存在、文件锁/指针读取失败、文件系统不支持原子移动或 `CURRENT` 不安全；旧 current 仍是唯一有效版本。
 
-文本和向量召回复用四层基础失败：
+文本、向量和混合召回复用四层基础失败：
 
-- `RAG_RETRIEVAL_INPUT_INVALID`：请求为空、查询为空或超过 4,096 字符、workspace 范围为空/超限/含空值，或 `topK` 不在 1–100。
+- `RAG_RETRIEVAL_INPUT_INVALID`：请求为空、查询为空或超过 4,096 字符、workspace 范围为空/超限/含空值、`topK` 不在 1–100，或混合候选深度/`rrfK` 非法。
 - `RAG_RETRIEVAL_INDEX_UNAVAILABLE`：索引功能尚未发布任何 `CURRENT`。这是明确的未就绪状态，不回退扫描 exported。
 - `RAG_RETRIEVAL_INDEX_INVALID`：current 指针、版本目录、manifest、文档计数或存储元数据损坏。返回该错误而不是跳过坏 hit，避免不完整结果看起来成功。
 - `RAG_RETRIEVAL_FAILED`：索引边界合法，但查询构造或运行发生未预期运行错误。当前没有自动重试，调用方应保留错误码和安全消息定位。
 
-向量召回额外使用 `RAG_RETRIEVAL_MODEL_MISMATCH` 表示查询客户端声明或返回的 provider、模型名、维数与索引 manifest 不一致。模型连接、超时和协议错误不改写为泛化检索错误，而是继续使用 `RAG_EMBEDDING_CONFIGURATION_INVALID`、`RAG_EMBEDDING_REQUEST_FAILED` 或 `RAG_EMBEDDING_RESPONSE_INVALID`，这样可以直接判断应该检查索引、模型配置、Ollama 进程还是 provider 响应。
+向量和混合召回额外使用 `RAG_RETRIEVAL_MODEL_MISMATCH` 表示查询客户端声明或返回的 provider、模型名、维数与索引 manifest 不一致。模型连接、超时和协议错误不改写为泛化检索错误，而是继续使用 `RAG_EMBEDDING_CONFIGURATION_INVALID`、`RAG_EMBEDDING_REQUEST_FAILED` 或 `RAG_EMBEDDING_RESPONSE_INVALID`，这样可以直接判断应该检查索引、模型配置、Ollama 进程还是 provider 响应。混合检索当前要求两路都成功；“一路错误时退化到另一路”是尚未设计的可用性策略，不属于 RRF 算法本身。
 
 当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描、全量内存规范化和 AST 结构解析，没有文件时间戳缓存、数据库增量状态或流式分批处理。结构结果会同时引用规范文档并保存章节/块原文，峰值内存随正文和 AST 节点数量增长。用户当前每个知识库约 300 到 1,000 篇文档，真实 378 篇规范文档已验证；若未来规模明显增长，再根据生产内存基线设计分批或增量处理。
 
@@ -759,6 +793,29 @@ $env:MAVEN_OPTS='-Xms64m -Xmx768m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorC
 
 第一条预期向量 6/6 和 BM25 6/6 一起通过，覆盖单次 QUERY 调用、向量排名、主/次来源 workspace、topK、模型错配、错误用途、上游失败、无 current、坏 manifest 和版本切换。第二条不调用 Ollama，会为真实 378 篇、3,667 chunk 构造确定性 1024 维向量，预期 top 10、目标 chunk 第一、score 1.0000。第三条前需启动 Ollama 且安装 `bge-m3`，只处理三篇短文档；预期 `chunk-database` 第一并打印模型、维数、score、query tokens 和两段耗时。三条都只写 JUnit 临时索引，结束后自动清理；失败时收集错误码、current/manifest、模型名与维数、workspace、命中列表和 surefire 报告。
 
+Task 12 的规则、真实语料和本地模型人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Dtest=RagHybridRetrieverTests,RagBm25RetrieverTests,RagVectorRetrieverTests' `
+  '-DargLine=-Xmx768m -XX:+UseSerialGC' test
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Dtest=RagHybridRealCorpusSmokeTests' `
+  '-Drag.snapshot.root=C:\Users\Administrator\Desktop\output\exported' `
+  '-Drag.tokenization.tokenizer-path=.rag-models/bge-m3/tokenizer.json' `
+  '-DargLine=-Xmx768m -XX:+UseSerialGC' test
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Dtest=RagHybridOllamaSmokeTests' `
+  '-Drag.embedding.smoke.enabled=true' `
+  '-DargLine=-Xmx768m -XX:+UseSerialGC' test
+```
+
+第一条预期混合 8/8、BM25 6/6、向量 6/6，共 20/20。重点检查精确 RRF、原始 score 不参与融合、单路候选、四级平局、最终 topK、次来源 workspace、纯标点向量恢复、非法参数、严格失败和 Embedding 中途切换 current。第二条预期 `378/3667/10`，首条 BM25/vector 都为 rank 1、RRF 为 `0.032787`；它写临时索引且不调用 Ollama。第三条要求本机已有 `bge-m3`，预期 `chunk-database` 第一且两路均 rank 1。失败时保留请求、options、indexVersionId、两路候选数/rank/score、RRF、模型信息和 surefire 报告；JUnit 临时目录自动清理。
+
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
 ## 8. Task 1 实现记录：统一读取 exported 快照
@@ -927,4 +984,18 @@ $env:MAVEN_OPTS='-Xms64m -Xmx768m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorC
 - 真实模型证据：本机 Ollama `bge-m3` 为数据库恢复、请假、前端发布三篇短文档生成 DOCUMENT 向量，再为“数据库发生故障以后怎样使用备份恢复？”生成 QUERY 向量。数据库恢复 chunk 第一、score 0.8746；查询为 13 tokens，Embedding 约 130 ms，总 search 约 213 ms。它证明模型和 Lucene 链路可用，但三篇样本不是完整检索质量评测。
 - 完整回归：Java 21、Maven 3.8.6、768 MiB 堆和串行 GC 下，`mvn test` 共 313 个测试，297 通过、16 个条件 smoke 跳过、0 失败、0 错误。Lucene 仍只有可选 `jdk.incubator.vector` 性能提示。
 - 人工验收：运行本节三条命令。先检查 12/12，再检查真实 `378/3667/10/1.0000`，最后确认 Ollama 输出 `topChunk=chunk-database`。失败时按 retrieval/model/embedding 错误码分层定位，并保留 current、manifest、模型、workspace、命中与 surefire 报告；临时索引自动清理，不修改正式索引或数据库。
-- 兼容性与边界：没有依赖、配置、索引格式、数据库、Controller、RRF、rerank、回答、ACL、OCR 或图片变化，也没有修改用户的 `application.yml`。当前每次向量查询执行一次模型推理并重新打开 reader；168/213 ms 都不是生产 SLA。Task 11 已实现、验证并由用户验收，Task 12 仍需独立审批。
+- 兼容性与边界：没有依赖、配置、索引格式、数据库、Controller、RRF、rerank、回答、ACL、OCR 或图片变化，也没有修改用户的 `application.yml`。当前每次向量查询执行一次模型推理并重新打开 reader；168/213 ms 都不是生产 SLA。Task 11 已实现、验证并由用户验收；其交付时 Task 12 尚未获批，后来由用户独立批准并进入下方实现记录。
+
+## 20. Task 12 实现记录：BM25 + 向量 RRF 混合召回 MVP
+
+- 背景：Task 10/11 已分别证明关键词和语义召回可用，但调用方会得到两个无法直接比较的列表。BM25 score 受词频和文档长度影响，Lucene KNN score 表示向量相似度；直接相加会让某一路仅因数值范围更大而支配结果。
+- 目标与验收：在一个明确的 workspace 范围和同一个不可变索引版本上各取一批候选，用可复现的 RRF 合并为最终 topK；保留两路原始 rank/score；一路为空仍可返回，任一路真正失败则整次失败；current 在查询中切换不能混合两个版本。
+- 方案取舍：默认 BM25/vector 候选各 100、`rrfK=60`，调用方可通过 `RagHybridSearchOptions` 显式调整。RRF 只计算 `sum(1/(rrfK+routeRank))`，没有 score 归一化、经验权重或阈值。当前规模一次最多融合 200 个唯一 chunk，引入搜索集群、并发执行或复杂插件边界没有收益。
+- 代码结构：`RagHybridRetriever` 是 `rag/retrieval` 下的直接方法类；四个新 record 位于 `rag/domain/internal`。`RagRetrievedChunk` 把正文与来源从某一路 rank/score 中剥离，`RagHybridSearchHit` 再分别保存 BM25/vector 贡献。没有 Service/Impl、Controller、Spring Bean、配置类或数据库对象。
+- 调用与数据流：先校验最终请求和候选深度，再用公共 support 解析一次 snapshot；BM25 使用候选请求执行 SmartCN/BM25，向量使用同一 snapshot 生成一次 QUERY Embedding 并执行 KNN。成功结果按 chunk ID 汇总；两路都出现的 chunk 必须具有相同正文、offset、标题和来源。最终按 RRF、路线数、最好 rank、chunk ID 排序并截取请求 topK。
+- 版本与失败：测试在 Embedding 回调中发布新版本，混合结果仍返回旧 version ID、旧 BM25 hit 和旧 KNN hit，证明两个包内重载没有重新解析 current。模型错配等 `BusinessException` 原样传播；纯标点的 BM25 空列表不是失败，向量候选继续进入融合。当前不提供静默单路降级，避免用户误把模型故障当成完整混合检索。
+- 自动化证据：`RagHybridRetrieverTests` 8/8，BM25/向量回归各 6/6，共 20/20。覆盖 RRF 精确值、raw score 隔离、单路候选、路线数/最好 rank/chunk ID 平局、final topK、默认诊断、次来源 workspace、纯标点、参数边界、模型失败和 current 切换。完整 `mvn test` 共 316 个测试，299 通过、17 个条件 smoke 跳过、0 失败、0 错误。
+- 真实语料证据：真实 exported 生成 378 篇规范文档和 3,667 个 chunk。先取“白盒测试”的 BM25 第一名，再用该 chunk 的确定性 1024 维向量作为 query；混合 Top 10 的首条同时为 BM25 rank 1 和 vector rank 1，RRF `0.032787`，本次总查询约 114 ms，所有命中至少有一个来源属于 `软件部_AI应用`。该测试只证明容量、过滤和融合，不代表完整语义质量评测。
+- 真实模型证据：本机 Ollama `bge-m3` 对数据库恢复、请假、前端发布三篇短文档运行混合查询。`chunk-database` 同时为两路 rank 1，RRF `0.032787`；query 为 13 tokens，Embedding 约 130 ms，总查询约 232 ms。三篇样本证明真实模型链路，不是生产 P50/P95。
+- 人工验收：依次运行本节三条命令，检查 `20/20`、`378/3667/0.032787` 和真实模型 `chunk-database/rank1/rank1`。Debug 时重点查看 `indexVersionId`、`options`、两路候选数、每条贡献 rank/score 和最终 RRF；测试只读 exported、只写 JUnit 临时索引，不修改正式索引、数据库或配置。
+- 兼容性与边界：没有新依赖、配置、索引格式、数据库、Controller、rerank、答案、ACL、OCR 或图片变化，也没有修改用户的 `application.yml`。路线顺序执行且都必须成功，候选深度最大 100；权重、降级、reader 缓存、并发路线、阈值和质量评测应基于真实问题集另立 Task。Task 12 已实现并完成验证，当前等待用户验收，尚未提交 Git。
