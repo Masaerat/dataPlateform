@@ -6,6 +6,7 @@ import com.example.dataplatform.rag.client.RagEmbeddingClient;
 import com.example.dataplatform.rag.domain.internal.RagHybridSearchHit;
 import com.example.dataplatform.rag.domain.internal.RagHybridSearchOptions;
 import com.example.dataplatform.rag.domain.internal.RagHybridSearchResult;
+import com.example.dataplatform.rag.domain.internal.RagHybridRetrievalTrace;
 import com.example.dataplatform.rag.domain.internal.RagRetrievedChunk;
 import com.example.dataplatform.rag.domain.internal.RagRetrievalIndexSnapshot;
 import com.example.dataplatform.rag.domain.internal.RagTextSearchHit;
@@ -41,14 +42,20 @@ public final class RagHybridRetriever {
     }
 
     public RagHybridSearchResult search(RagTextSearchRequest request) {
-        return search(request, new RagHybridSearchOptions(
-                RagHybridSearchOptions.DEFAULT_BM25_CANDIDATE_TOP_K,
-                RagHybridSearchOptions.DEFAULT_VECTOR_CANDIDATE_TOP_K,
-                RagHybridSearchOptions.DEFAULT_RRF_K));
+        return searchWithTrace(request, defaultOptions()).hybridResult();
     }
 
     public RagHybridSearchResult search(RagTextSearchRequest request,
                                         RagHybridSearchOptions options) {
+        return searchWithTrace(request, options).hybridResult();
+    }
+
+    public RagHybridRetrievalTrace searchWithTrace(RagTextSearchRequest request) {
+        return searchWithTrace(request, defaultOptions());
+    }
+
+    public RagHybridRetrievalTrace searchWithTrace(RagTextSearchRequest request,
+                                                   RagHybridSearchOptions options) {
         requireRequestAndOptions(request, options);
         long startedAt = System.nanoTime();
         try {
@@ -60,7 +67,7 @@ public final class RagHybridRetriever {
             ensureSameSnapshot(snapshot, bm25Result, vectorResult);
             List<RagHybridSearchHit> hits = fuse(
                     bm25Result.hits(), vectorResult.hits(), request.topK(), options.rrfK());
-            return new RagHybridSearchResult(
+            RagHybridSearchResult hybridResult = new RagHybridSearchResult(
                     snapshot.manifest().versionId(),
                     request,
                     options,
@@ -73,12 +80,20 @@ public final class RagHybridRetriever {
                     vectorResult.duration(),
                     hits,
                     Duration.ofNanos(System.nanoTime() - startedAt));
+            return new RagHybridRetrievalTrace(bm25Result, vectorResult, hybridResult);
         } catch (BusinessException exception) {
             throw exception;
         } catch (RuntimeException exception) {
             throw new BusinessException(ErrorCode.RAG_RETRIEVAL_FAILED,
                     "Hybrid retrieval failed: " + support.safeMessage(exception));
         }
+    }
+
+    private RagHybridSearchOptions defaultOptions() {
+        return new RagHybridSearchOptions(
+                RagHybridSearchOptions.DEFAULT_BM25_CANDIDATE_TOP_K,
+                RagHybridSearchOptions.DEFAULT_VECTOR_CANDIDATE_TOP_K,
+                RagHybridSearchOptions.DEFAULT_RRF_K);
     }
 
     List<RagHybridSearchHit> fuse(List<RagTextSearchHit> bm25Hits,

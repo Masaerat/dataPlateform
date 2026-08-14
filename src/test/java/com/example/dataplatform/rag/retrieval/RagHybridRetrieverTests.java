@@ -153,8 +153,9 @@ class RagHybridRetrieverTests {
         publisher.publish(fixture.chunking(), fixture.embeddings(), fixture.documents());
         FixedEmbeddingClient client = new FixedEmbeddingClient(MODEL, QUERY_VECTOR);
 
-        var result = retriever(client, publisher).search(
+        var trace = retriever(client, publisher).searchWithTrace(
                 new RagTextSearchRequest("数据库恢复", List.of("archive"), 1));
+        var result = trace.hybridResult();
 
         assertThat(result.hits()).hasSize(1);
         assertThat(result.hits().getFirst().chunk().chunkId()).isEqualTo("chunk-shared");
@@ -167,6 +168,10 @@ class RagHybridRetrieverTests {
         assertThat(result.queryModel()).isEqualTo(MODEL);
         assertThat(result.queryPromptTokenCount()).isEqualTo(7);
         assertThat(result.options()).isEqualTo(new RagHybridSearchOptions(100, 100, 60));
+        assertThat(trace.bm25Result().indexVersionId()).isEqualTo(result.indexVersionId());
+        assertThat(trace.vectorResult().indexVersionId()).isEqualTo(result.indexVersionId());
+        assertThat(trace.bm25Result().request().topK()).isEqualTo(100);
+        assertThat(trace.vectorResult().request().topK()).isEqualTo(100);
         assertThat(client.calls).isEqualTo(1);
         assertThat(client.lastInputType).isEqualTo(RagEmbeddingInputType.QUERY);
     }

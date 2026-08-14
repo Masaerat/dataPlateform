@@ -18,13 +18,14 @@
   -> rag.index Lucene 文本/向量全量索引与原子发布（Task 9 已验收）
   -> rag.retrieval SmartCN/BM25 文本召回（Task 10 已验收）
   -> rag.retrieval 查询 Embedding + Lucene KNN 向量召回（Task 11 已验收）
-  -> rag.retrieval RRF 混合融合（Task 12 已实现，待验收）
+  -> rag.retrieval RRF 混合融合（Task 12 已验收）
+  -> rag.evaluation 三路离线检索质量评测（Task 13 已实现，待验收）
   -> rag.rerank 精排（未实现）
   -> rag.answer 上下文组装与回答（未实现）
-  -> rag.evaluation 效果评测（未实现）
+  -> rag.evaluation 回答质量评测（未实现）
 ```
 
-ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本，Task 10/11 分别由 `RagBm25Retriever` 和 `RagVectorRetriever` 从同类 current 快照做知识库过滤召回，Task 12 由 `RagHybridRetriever` 固定一次快照后执行两路并按 rank 做 RRF。本地或线上模型的 HTTP 差异留在模型适配器中；BM25 不调用模型，混合检索每次只通过向量路线调用一次 QUERY Embedding。当前没有 rerank、Controller 或回答，混合候选仍不是最终答案。
+ingestion 是导出文件格式与后续 RAG 算法之间的边界，processing 先把多个出现位置收敛成不重复的规范文档，再把一整篇 Markdown 识别成章节和原始结构块。代码没有为了这些纯 Java 操作硬建 `Service/Impl`：`RagSnapshotReader` 负责读取，`RagDocumentCanonicalizer` 负责规范化和精确去重，`RagMarkdownSegmenter` 负责结构解析，`rag.domain` 单独保存数据契约。Task 4 建立 `RagEmbeddingClient` 统一模型接口，Task 5 提供 `RagTokenCounter` 计数边界，Task 8 由 `RagChunkEmbeddingProcessor` 把合法 chunk 按客户端容量顺序送入模型，Task 9 再由 `RagLuceneIndexPublisher` 将完整 chunk、向量和来源发布为不可变 Lucene 版本，Task 10/11 分别由 `RagBm25Retriever` 和 `RagVectorRetriever` 从同类 current 快照做知识库过滤召回，Task 12 由 `RagHybridRetriever` 固定一次快照后执行两路并按 rank 做 RRF。Task 13 在不改变线上检索结果的前提下，用 JSONL 标注集比较三路 HitRate、Recall 和 MRR。本地或线上模型的 HTTP 差异仍留在模型适配器中；一题三路只通过向量路线调用一次 QUERY Embedding。当前没有 rerank、Controller 或回答，评测报告也不是最终答案。
 
 ## 2. 当前范围
 
@@ -75,7 +76,7 @@ Task 5 提供与当前模型一致的本地 token 计数边界：
 - DJL 加载参数显式设置 `truncation=false` 和 `modelMaxLength=8192`。这不是让超长输入合法，而是确保计数器能先得到真实完整长度，再由调用方根据 `exceedsContext()` 决定拆分；不会在 512 或 8192 处静默截断。
 - Task 5 只造“尺子”，不决定检索块应为多少 token、如何 overlap、标题是否重复注入或超长表格怎样拆分。这些属于后续最终切块 Task。
 
-Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。Task 8 只批量生成合法 chunk 的向量并保留上游诊断；其补充加固只为“单个表格数据行仍超限”增加安全单元格拆分。Task 9 只负责 Lucene 全量落盘和版本发布，Task 10/11 分别只负责 BM25 和向量召回。当前仍不负责进一步清洗、模糊/语义去重、Embedding 重试/并发、增量索引、旧版本清理、RRF、精排、回答、评测、数据库状态、Controller、权限、OCR、图片理解和多模态。Task 4/5/9 使用 Spring 条件配置装配底层组件；Task 6/7/8/10/11 是直接构造的纯 Java 方法，均没有创建业务 `Service/Impl` 或 HTTP 接口。
+Task 7 在 Task 6 的超长诊断位置加入三类安全拆分：表格按数据行、围栏代码按空行组或代码行、列表按顶层项。Task 8 只批量生成合法 chunk 的向量并保留上游诊断；其补充加固只为“单个表格数据行仍超限”增加安全单元格拆分。Task 9 负责 Lucene 全量落盘和版本发布，Task 10/11/12 分别完成 BM25、向量和 RRF，Task 13 只评测这三路排名。当前仍不负责进一步清洗、模糊/语义去重、Embedding 重试/并发、增量索引、旧版本清理、精排、回答、自动调参、nDCG、报告持久化、数据库状态、Controller、权限、OCR、图片理解和多模态。Task 4/5/9 使用 Spring 条件配置装配底层组件；其余当前 RAG 组件都是直接构造的纯 Java 方法，没有创建业务 `Service/Impl` 或 HTTP 接口。
 
 ## 3. exported 目录怎样被解释
 
@@ -314,6 +315,21 @@ Task 12 不改变两路 Lucene 查询，而是在它们上方增加纯 Java 编�
 | `RagHybridSearchResult` | 保存索引版本、请求、参数、查询模型/token/Embedding 耗时、两路候选数与耗时、最终 hits 和总耗时 |
 
 候选深度必须为 1–100 且不小于最终 `topK`。RRF 对每条存在的路线计算 `1 / (rrfK + routeRank)` 后求和；只命中一路的 chunk 仍是合法候选。最终排序依次使用 RRF 降序、贡献路线数降序、最好路线 rank 升序、chunk ID 升序。原始 BM25 和 cosine score 只保留给排障与评测，不参与融合，避免两个异构量纲被错误相加。
+
+### 4.15 Task 13 的评测对象
+
+Task 13 把“检索代码能运行”和“真实问题能找到正确文档”分开。它没有自动判断某个参数最好，而是提供可重复的离线测量链路：
+
+| 对象 | 职责 |
+| --- | --- |
+| `RagEvaluationDatasetReader` | 严格按 UTF-8 读取 JSONL；限制 5 MiB、1,000 题，拒绝符号链接、重复 case ID、坏 JSON 和不一致标注 |
+| `RagEvaluationCase` / `RagEvaluationTarget` | 保存问题、检索 workspace 和期望来源；目标用稳定的 `workspaceKey + dentryUuid`，需要段落级判断时再加 `chunkId` |
+| `RagHybridRetrievalTrace` | 保存一次 `searchWithTrace` 得到的完整 BM25 候选、向量候选和最终 RRF 结果，并校验三路版本、问题和 workspace 一致 |
+| `RagEvaluationMetricsCalculator` | 对每条路线匹配 hit 的全部来源，生成逐题目标首次 rank，再按问题宏平均计算 HitRate、Recall 和 MRR |
+| `RagRetrievalEvaluator` | 按标注顺序逐题执行；默认 cutoff 为 1/3/5/10；任何题失败或题间 `CURRENT` 改变都终止整份报告 |
+| `RagEvaluationReport` | 保存唯一 index version、实际参数、逐题诊断、三路汇总和总耗时；当前只返回 Java 对象，不写文件 |
+
+HitRate@K 表示“前 K 条至少出现一个相关目标的问题比例”；Recall@K 先计算每道题“命中的目标数 / 标注目标总数”，再对所有问题取平均；MRR@K 取每题第一个相关结果 rank 的倒数，前 K 条没有相关结果则为 0，再做平均。文档去重后一个 chunk 可能有多个来源，所以匹配会检查 `sources` 全列表，不能只看主来源。一个标注若带 `chunkId`，必须同时满足来源和 chunk 两个条件。
 
 ## 5. 代码入口与执行顺序
 
@@ -591,6 +607,25 @@ RagHybridSearchResult result = retriever.search(
 
 当前 BM25、向量和混合查询都会按调用打开 reader。混合查询顺序执行 BM25 和向量路线，逻辑清楚且没有引入线程池；在当前每库 300–1,000 篇短文档、每路最多 100 个候选的规模下，融合本身只处理最多 200 个唯一 chunk。未来有 Controller 和明确并发 SLA 后，再单独评估 reader 缓存、并行路线、查询缓存或失败降级，不能提前把这些策略混进 RRF 正确性。
 
+Task 13 的直接调用方式是：
+
+```java
+List<RagEvaluationCase> cases = new RagEvaluationDatasetReader(objectMapper)
+        .read(Path.of("C:/rag-evaluation/retrieval-cases.jsonl"));
+
+RagEvaluationReport report = new RagRetrievalEvaluator(
+        new RagHybridRetriever(ragEmbeddingClient, ragLuceneIndexPublisher, objectMapper)
+).evaluate(cases, RagEvaluationOptions.defaults());
+```
+
+一行 JSONL 的最小格式如下。`dentryUuid` 来自 exported 文档的 `manifest.json`，不是规范正文 hash；这样正文更新后仍能复用问题标注意图，但索引重建后必须重新运行报告。
+
+```json
+{"caseId":"database-001","queryText":"数据库损坏后怎样使用备份恢复？","workspaceKeys":["软件部_AI应用"],"expectedTargets":[{"workspaceKey":"软件部_AI应用","dentryUuid":"目标文档UUID"}]}
+```
+
+评测器为每题创建 `topK=最大 cutoff` 的最终请求，同时保留 options 中更深的 BM25/vector 候选。`searchWithTrace` 只解析一次 `CURRENT`，顺序执行一次 BM25 和一次 Query Embedding + KNN，再从这两份候选产生 RRF；因此比较三路不会让本地 `bge-m3` 对同一道题重复推理。每题结束时转为统一的 route 诊断；所有题完成且 version ID 完全相同后才计算汇总。当前按题 fail-fast，不返回“前几题成功”的部分指标，避免残缺数据看起来像完整基线。
+
 ## 6. 失败边界与容量
 
 整次扫描必须失败的情况只有输入边界无法信任或无法开始遍历，例如根目录无效、无法列出知识库，或者发现超过 100,000 个候选文档出现位置。它们统一使用 `common.exception.BusinessException`，分别携带 `RAG_SNAPSHOT_ROOT_INVALID`、`RAG_SNAPSHOT_SCAN_FAILED` 或 `RAG_SNAPSHOT_LIMIT_EXCEEDED`。单个目录项不可读、单篇内容损坏、单份 report 损坏和符号链接属于局部问题，记录 RAG 自己的 issue 后继续。
@@ -622,6 +657,12 @@ Token 计数有两层失败：
 
 向量和混合召回额外使用 `RAG_RETRIEVAL_MODEL_MISMATCH` 表示查询客户端声明或返回的 provider、模型名、维数与索引 manifest 不一致。模型连接、超时和协议错误不改写为泛化检索错误，而是继续使用 `RAG_EMBEDDING_CONFIGURATION_INVALID`、`RAG_EMBEDDING_REQUEST_FAILED` 或 `RAG_EMBEDDING_RESPONSE_INVALID`，这样可以直接判断应该检查索引、模型配置、Ollama 进程还是 provider 响应。混合检索当前要求两路都成功；“一路错误时退化到另一路”是尚未设计的可用性策略，不属于 RRF 算法本身。
 
+评测再增加三层公共错误：
+
+- `RAG_EVALUATION_INPUT_INVALID`：直接方法收到空问题集、超过 1,000 题、null 项、重复 case ID 或空 options；此时不会访问索引或模型。
+- `RAG_EVALUATION_DATASET_INVALID`：JSONL 路径不是安全可读普通文件、超过 5 MiB、不是严格 UTF-8、某行 JSON/字段约束无效、case ID 重复或没有有效题目；消息保留行号便于修正。
+- `RAG_EVALUATION_FAILED`：某一题的检索、模型、索引或指标转换失败，或者题与题之间 current 发生切换；消息保存 case ID 和原始 RAG 错误码。整份报告失败，不对部分问题计算指标。
+
 当前限制是每篇 `README.md` 最大 2 MiB、每次最多 100,000 个出现位置。首版每次执行全量扫描、全量内存规范化和 AST 结构解析，没有文件时间戳缓存、数据库增量状态或流式分批处理。结构结果会同时引用规范文档并保存章节/块原文，峰值内存随正文和 AST 节点数量增长。用户当前每个知识库约 300 到 1,000 篇文档，真实 378 篇规范文档已验证；若未来规模明显增长，再根据生产内存基线设计分批或增量处理。
 
 本机 `bge-m3` 是约 566.70M 参数的 BERT Embedding 模型，Ollama 中为 F16、约 1.2 GiB，模型上下文为 8192 token，输出固定为 1024 维。Task 4 每次最多接收配置的 8 条文本，但它不负责把长文切到 8192 token 以内，也不自动拆成多批。未来更换模型或 provider 时，只要模型名称、向量算法或维数变化，就必须重建全部向量索引；不同模型生成的向量不能混在同一索引中比较。
@@ -639,6 +680,8 @@ Task 9 首版每次全量重建：不修改 current 版本，不在旧索引上�
 Task 10 真实语料对“白盒测试”的 top 10 查询约 98 ms，包含打开 reader、验证 manifest、执行 BM25、读取与反序列化命中元数据的完整方法耗时。该数字来自本机临时索引的一次运行，不是并发或生产 SLA；没有测 QPS、P95/P99、多个调用线程、冷磁盘和杀毒软件影响。BM25 只依赖词项共同出现，同义词或语义相关但没有相同词的内容可能漏召回，这正是后续向量召回的职责，不应通过偷偷改变 Task 10 分数来掩盖。
 
 Task 11 的 3,667-chunk 容量 smoke 用确定性假向量隔离 KNN/过滤/元数据成本，目标向量精确命中第一、score 1.0000，完整方法约 168 ms；它不代表真实语义质量。本机 Ollama 三文档 smoke 使用真实 `bge-m3`，数据库恢复问题把恢复文档排第一、score 0.8746，13 个 query token 的 Embedding 约 130 ms、总计约 213 ms。两者都是单次本机观测，不是生产 SLA；尚未测试全量真实向量的检索效果、并发 QPS、P95/P99 或模型不可用时的降级。
+
+Task 13 默认最多读取 1,000 题，但它是顺序离线工具，不是在线并发接口。每题会打开两次 Lucene reader（BM25 和 KNN）并执行一次 Query Embedding；本地模型总耗时会近似随题数线性增长。首轮建议人工审核 20–50 题，确保标签可信后再扩大。仓库中的三条中文 JSONL 只是无敏感内容的格式与自动测试夹具，不能作为当前知识库的真实质量结论；nDCG 需要分级相关性标签，当前二元相关标注阶段暂不实现。
 
 ## 7. 自动化与人工验证
 
@@ -815,6 +858,27 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 ```
 
 第一条预期混合 8/8、BM25 6/6、向量 6/6，共 20/20。重点检查精确 RRF、原始 score 不参与融合、单路候选、四级平局、最终 topK、次来源 workspace、纯标点向量恢复、非法参数、严格失败和 Embedding 中途切换 current。第二条预期 `378/3667/10`，首条 BM25/vector 都为 rank 1、RRF 为 `0.032787`；它写临时索引且不调用 Ollama。第三条要求本机已有 `bge-m3`，预期 `chunk-database` 第一且两路均 rank 1。失败时保留请求、options、indexVersionId、两路候选数/rank/score、RRF、模型信息和 surefire 报告；JUnit 临时目录自动清理。
+
+Task 13 的规则测试和真实问题集人工验证命令：
+
+```powershell
+$env:JAVA_HOME='E:\JDK\JDK21'
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Dtest=RagEvaluationDatasetReaderTests,RagEvaluationMetricsCalculatorTests,RagRetrievalEvaluatorTests,RagHybridRetrieverTests,RagBm25RetrieverTests,RagVectorRetrieverTests' `
+  '-DargLine=-Xmx768m -XX:+UseSerialGC' test
+
+& 'E:\Maven\apache-maven-3.8.6\bin\mvn.cmd' `
+  '-Dtest=RagRetrievalEvaluationRealIndexSmokeTests' `
+  '-Drag.evaluation.dataset=C:\rag-evaluation\retrieval-cases.jsonl' `
+  '-Drag.index.root=C:\rag-index' `
+  '-Drag.embedding.base-url=http://127.0.0.1:11434' `
+  '-Drag.embedding.model=bge-m3' `
+  '-Drag.embedding.expected-dimensions=1024' `
+  '-DargLine=-Xmx768m -XX:+UseSerialGC' test
+```
+
+第一条当前预期 29/29，通过 JSONL/BOM/严格 UTF-8/重复与坏标注、手算宏平均、任意来源匹配、单题一次 Embedding、三路同版本和 Task 10–12 回归。第二条不会重建或修改索引，只读取 `rag.index.root` 下的 `CURRENT` 并调用 Ollama；运行前要让 JSONL 中的 workspace/UUID 对应这个索引。控制台应为 BM25、VECTOR、HYBRID 各打印一行同 version、同 case 数的 @10 HitRate/Recall/MRR。指标高低不是测试失败条件；先检查逐题标注是否正确，再比较路线。失败时收集 dataset 行号/case ID、原始 RAG 错误码、current/manifest、模型信息和 surefire 报告；评测不写业务数据，无需清理。
 
 人工验证可以在 JShell、后续调用服务或测试中创建扫描器，检查三个结果列表。预期顶层文档 `reference=false`，引用文档具有直接父 UUID；失败时先按 issue 的知识库和相对路径检查 `README.md`、`manifest.json` 或 `_export-report.json`。扫描只读，不需要清理或恢复数据。
 
@@ -998,4 +1062,18 @@ $env:JAVA_HOME='E:\JDK\JDK21'
 - 真实语料证据：真实 exported 生成 378 篇规范文档和 3,667 个 chunk。先取“白盒测试”的 BM25 第一名，再用该 chunk 的确定性 1024 维向量作为 query；混合 Top 10 的首条同时为 BM25 rank 1 和 vector rank 1，RRF `0.032787`，本次总查询约 114 ms，所有命中至少有一个来源属于 `软件部_AI应用`。该测试只证明容量、过滤和融合，不代表完整语义质量评测。
 - 真实模型证据：本机 Ollama `bge-m3` 对数据库恢复、请假、前端发布三篇短文档运行混合查询。`chunk-database` 同时为两路 rank 1，RRF `0.032787`；query 为 13 tokens，Embedding 约 130 ms，总查询约 232 ms。三篇样本证明真实模型链路，不是生产 P50/P95。
 - 人工验收：依次运行本节三条命令，检查 `20/20`、`378/3667/0.032787` 和真实模型 `chunk-database/rank1/rank1`。Debug 时重点查看 `indexVersionId`、`options`、两路候选数、每条贡献 rank/score 和最终 RRF；测试只读 exported、只写 JUnit 临时索引，不修改正式索引、数据库或配置。
-- 兼容性与边界：没有新依赖、配置、索引格式、数据库、Controller、rerank、答案、ACL、OCR 或图片变化，也没有修改用户的 `application.yml`。路线顺序执行且都必须成功，候选深度最大 100；权重、降级、reader 缓存、并发路线、阈值和质量评测应基于真实问题集另立 Task。Task 12 已实现并完成验证，当前等待用户验收，尚未提交 Git。
+- 兼容性与边界：没有新依赖、配置、索引格式、数据库、Controller、rerank、答案、ACL、OCR 或图片变化，也没有修改用户的 `application.yml`。路线顺序执行且都必须成功，候选深度最大 100；权重、降级、reader 缓存、并发路线和阈值应基于真实问题集另立 Task。Task 12 已由用户验收并提交为 `3fc2b35`，Task 13 只在其上增加离线诊断与评测。
+
+## 21. Task 13 实现记录：检索质量评测基线 MVP
+
+- 背景：Task 12 的规则、容量和三文档 smoke 能证明 RRF 计算及真实模型链路正确，却不能回答“默认 RRF 是否比 BM25 或向量更适合当前知识库”。若直接开发 reranker，效果变化将缺少可重复基线，也无法定位丢失发生在哪条路线。
+- 目标与验收：用可版本管理的中文 JSONL 问题集标注期望来源；一次查询返回同一索引版本的 BM25、向量和 RRF 三路排名且只调用一次 Query Embedding；准确计算 HitRate、Recall、MRR@K，并保留每题每个目标的首次 rank；坏标注、路线失败或评测期间换索引必须明确终止。
+- 方案取舍：标注主键选择 `workspaceKey + dentryUuid`，因为 UUID 比内容 hash/chunk ID 更能跨正文更新保持业务身份；可选 `chunkId` 支持需要精确段落的题。没有使用文档名做匹配，避免同名或重命名误判。没有实现 nDCG，因为当前只有二元相关标签；没有自动调参或质量阈值，避免用未经审核的少量问题把参数过拟合。
+- 代码结构：实体继续分别放在 `rag/domain/internal`，路线枚举放在 `rag/domain/enums`。`rag/evaluation` 下只有三个直接方法类：`RagEvaluationDatasetReader` 读取数据，`RagEvaluationMetricsCalculator` 做匹配和公式，`RagRetrievalEvaluator` 编排逐题执行。没有 Service/Impl、Controller、Spring Bean、数据库表、配置项或新依赖。
+- 检索改动：`RagHybridRetriever.searchWithTrace` 把原本内部已有的 `RagTextSearchResult`、`RagVectorSearchResult` 和 `RagHybridSearchResult` 包进 `RagHybridRetrievalTrace`；旧 `search` 改为取 trace 的 hybrid 结果，外部行为和错误保持不变。trace 校验三路 version、query、workspace 和候选深度，因此评测器无需再独立调用三次 retriever，也不会对同一道题执行两次本地模型推理。
+- 数据读取：JSONL 文件必须是非符号链接、可读普通文件，大小 1 byte–5 MiB、最多 1,000 个非空行并严格使用 UTF-8；允许 BOM 和空白行。每行由 Jackson 解析成独立实体，case ID 必须唯一，问题与 workspace 满足检索上限，目标 workspace 必须包含在查询范围内；文档级和同文档 chunk 级标签不能重叠计数。
+- 指标与诊断：每条路线只保留最大 cutoff 内的有序 chunk ID，并为每个目标记录第一个匹配 rank 和实际 chunk ID。匹配遍历 hit 的全部 `sources`。HitRate、每题 Recall 和 reciprocal rank 先按题计算，再对完整问题集宏平均；没有相关结果时贡献 0。报告对象再次校验 cutoff、case 数、路线集合和唯一 index version。
+- 失败路径：数据文件错误使用 `RAG_EVALUATION_DATASET_INVALID` 并给出行号；直接方法的空/重复输入使用 `RAG_EVALUATION_INPUT_INVALID`；某题检索失败会包装为 `RAG_EVALUATION_FAILED`，消息保留 case ID 与原 retrieval/embedding 错误码。题间发现 `CURRENT` 变化时要求整份重跑，不计算跨版本指标，也不返回部分报告。
+- 自动化证据：JSONL 读取 5 个、公式 1 个、临时 Lucene 端到端 3 个，加上混合 8 个、BM25 6 个、向量 6 个，共 29/29 通过。覆盖中文 fixture、BOM、严格 UTF-8、重复/坏标注、手算 HitRate/Recall/MRR、文档任意来源、每题一次 Embedding、三路同版本、错误 case ID 和旧检索行为。Java 21、Maven 3.8.6、768 MiB 测试堆与串行 GC 下完整 `mvn clean test` 共 326 个测试，308 通过、18 个条件 smoke 跳过、0 失败、0 错误。
+- 人工验收：先复制测试 fixture 的字段结构，以当前 exported manifest 的 UUID 建立 20–50 条真实问题；人工核对“问题确实应该由目标文档回答”，再运行本节 real-index smoke。先看逐题 miss 是否为错标，再比较三路 @1/3/5/10；不要仅因合成测试 100% 就认定 RRF 参数有效。
+- 兼容性与边界：Task 13 不修改用户的 `application.yml`、正式索引、索引 schema、模型适配、数据库或 HTTP。真实问题集内容没有自动从私有知识库生成或提交；仓库只保存三条合成格式夹具。当前顺序评测最多 1,000 题，每题一次模型调用；没有并发、续跑、部分报告、JSON 报告落盘、nDCG、reranker 或回答评测。Task 13 已实现、通过完整回归、由用户验收并提交。

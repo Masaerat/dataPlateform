@@ -1,0 +1,3 @@
+{"caseId":"database-001","queryText":"数据库损坏后怎样使用备份恢复？","workspaceKeys":["software"],"expectedTargets":[{"workspaceKey":"software","dentryUuid":"doc-database"}]}
+{"caseId":"leave-001","queryText":"员工怎样提交休假申请？","workspaceKeys":["software","hr"],"expectedTargets":[{"workspaceKey":"hr","dentryUuid":"doc-leave","chunkId":"chunk-leave"}]}
+{"caseId":"release-001","queryText":"前端静态资源怎样发布？","workspaceKeys":["software"],"expectedTargets":[{"workspaceKey":"software","dentryUuid":"doc-release"}]}
